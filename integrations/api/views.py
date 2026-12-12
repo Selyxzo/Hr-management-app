@@ -68,7 +68,7 @@ class GmailConnectView(GmailBaseView):
         authorization_url, _ = flow.authorization_url(
             access_type="offline",
             include_granted_scopes="true",
-            prompt="consent",
+            prompt="consent select_account",
         )
 
         cache.set(
@@ -208,6 +208,15 @@ class GmailStatusView(GmailBaseView):
                 "last_synced_at": (
                     connection.last_synced_at if connection else None
                 ),
+                "_links": {
+                    "self": {"href": "/api/integrations/gmail/status/", "method": "GET", "type": "application/json"},
+                    **({
+                        "sync": {"href": "/api/integrations/gmail/sync/", "method": "POST", "type": "application/json"},
+                        "disconnect": {"href": "/api/integrations/gmail/disconnect/", "method": "POST", "type": "application/json"},
+                    } if connection else {
+                        "connect": {"href": "/api/integrations/gmail/connect/", "method": "GET", "type": "application/json"},
+                    }),
+                },
             }
         )
 
@@ -229,4 +238,15 @@ class GmailSyncView(GmailBaseView):
                 "task_id": task.id,
             },
             status=202,
+        )
+
+
+class GmailDisconnectView(GmailBaseView):
+    def post(self, request):
+        deleted, _ = GmailConnection.objects.all().delete()
+        return Response(
+            {
+                "detail": "Gmail disconnected. Imported recruitment emails were kept.",
+                "disconnected": deleted > 0,
+            }
         )

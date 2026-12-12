@@ -48,7 +48,7 @@ class PaginatedAPIView(APIView):
     def paginated_response(self, request, queryset, serializer_class):
         paginator = self.pagination_class()
         page = paginator.paginate_queryset(queryset, request, view=self)
-        serializer = serializer_class(page, many=True)
+        serializer = serializer_class(page, many=True, context={"request": request})
         return paginator.get_paginated_response(serializer.data)
 
 
@@ -74,7 +74,7 @@ class LeaveTypeListCreateView(PaginatedAPIView):
         except IntegrityError:
             raise ValidationError({"name": "A leave type with this name already exists."})
         return Response(
-            LeaveTypeReadSerializer(leave_type).data,
+            LeaveTypeReadSerializer(leave_type, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -91,7 +91,7 @@ class LeaveTypeDetailView(APIView):
     def get(self, request, leave_type_id):
         return Response(
             LeaveTypeReadSerializer(
-                self.get_object(request, leave_type_id)
+                self.get_object(request, leave_type_id), context={"request": request}
             ).data
         )
 
@@ -111,7 +111,7 @@ class LeaveTypeDetailView(APIView):
             handle_service_error(exc)
         except IntegrityError:
             raise ValidationError({"name": "A leave type with this name already exists."})
-        return Response(LeaveTypeReadSerializer(leave_type).data)
+        return Response(LeaveTypeReadSerializer(leave_type, context={"request": request}).data)
 
 
 class LeaveRequestListCreateView(PaginatedAPIView):
@@ -142,7 +142,7 @@ class LeaveRequestListCreateView(PaginatedAPIView):
         except DjangoValidationError as exc:
             handle_service_error(exc)
         return Response(
-            LeaveRequestReadSerializer(leave_request).data,
+            LeaveRequestReadSerializer(leave_request, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -155,7 +155,7 @@ class LeaveRequestDetailView(APIView):
             leave_request = leave_service.get_request(request.user, request_id)
         except LeaveRequest.DoesNotExist:
             raise NotFound("Leave request not found.")
-        return Response(LeaveRequestReadSerializer(leave_request).data)
+        return Response(LeaveRequestReadSerializer(leave_request, context={"request": request}).data)
 
 
 class LeaveRequestActionView(APIView):
@@ -195,7 +195,7 @@ class LeaveRequestActionView(APIView):
             handle_service_error(exc)
         except DjangoValidationError as exc:
             handle_service_error(exc)
-        return Response(LeaveRequestReadSerializer(leave_request).data)
+        return Response(LeaveRequestReadSerializer(leave_request, context={"request": request}).data)
 
 
 class LeaveApprovalHistoryView(PaginatedAPIView):
@@ -277,7 +277,7 @@ class LeaveBalanceListCreateView(PaginatedAPIView):
                 {"balance": "A balance already exists for this employee, type, and year."}
             )
         return Response(
-            LeaveBalanceReadSerializer(balance).data,
+            LeaveBalanceReadSerializer(balance, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -294,7 +294,7 @@ class LeaveBalanceDetailView(APIView):
     def get(self, request, balance_id):
         return Response(
             LeaveBalanceReadSerializer(
-                self.get_object(request, balance_id)
+                self.get_object(request, balance_id), context={"request": request}
             ).data
         )
 
@@ -315,4 +315,4 @@ class LeaveBalanceDetailView(APIView):
             raise NotFound("Leave balance not found.")
         except DjangoValidationError as exc:
             handle_service_error(exc)
-        return Response(LeaveBalanceReadSerializer(balance).data)
+        return Response(LeaveBalanceReadSerializer(balance, context={"request": request}).data)

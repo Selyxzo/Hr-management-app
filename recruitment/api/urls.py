@@ -10,8 +10,11 @@ from recruitment.api.views import (
     ApplicationListCreateView,
     ApplicationDetailView,
     ApplicationStatusView,
+    ApplicationPositionView,
     RecruitmentEmailListView,
     RecruitmentEmailDetailView,
+    RecruitmentEmailProcessView,
+    RecruitmentEmailManualReviewView,
 )
 
 
@@ -42,8 +45,14 @@ urlpatterns = [
         "applications/<uuid:application_id>/status/",
         ApplicationStatusView.as_view()
     ),
+    path(
+        "applications/<uuid:application_id>/position/",
+        ApplicationPositionView.as_view()
+    ),
 
     # Inbox
     path("emails/", RecruitmentEmailListView.as_view()),
     path("emails/<uuid:email_id>/", RecruitmentEmailDetailView.as_view()),
+    path("emails/<uuid:email_id>/process/", RecruitmentEmailProcessView.as_view()),
+    path("emails/<uuid:email_id>/review/", RecruitmentEmailManualReviewView.as_view()),
 ]

@@ -121,8 +121,10 @@ class HypermediaModelSerializer(StrictInputMixin, serializers.ModelSerializer):
             links["approval-history"] = link(href + "approvals/")
         elif model_name == "Application" and getattr(instance, "status", "") not in {"HIRED", "REJECTED"}:
             links["change-status"] = link(href + "status/", "POST")
+            links["assign-position"] = link(href + "position/", "POST")
             links["candidate"] = link(RESOURCE_PATHS["Candidate"].format(id=instance.candidate_id))
-            links["position"] = link(RESOURCE_PATHS["JobPosition"].format(id=instance.position_id))
+            if instance.position_id:
+                links["position"] = link(RESOURCE_PATHS["JobPosition"].format(id=instance.position_id))
         elif model_name == "Employee":
             links["change-status"] = link(href + "status/", "POST")
             if getattr(request.user, "role", "") == "HR_MANAGER":
@@ -150,8 +152,15 @@ class HypermediaModelSerializer(StrictInputMixin, serializers.ModelSerializer):
                 links["notes"] = link(href + "notes/")
         elif model_name == "Application":
             links["candidate"] = link(RESOURCE_PATHS["Candidate"].format(id=instance.candidate_id))
-            links["position"] = link(RESOURCE_PATHS["JobPosition"].format(id=instance.position_id))
+            if instance.position_id:
+                links["position"] = link(RESOURCE_PATHS["JobPosition"].format(id=instance.position_id))
         elif model_name == "RecruitmentEmail":
+            if getattr(instance, "processing_status", "") in {
+                "PENDING", "NEEDS_REVIEW", "FAILED"
+            }:
+                links["retry-processing"] = link(href + "process/", "POST")
+            if getattr(instance, "processing_status", "") in {"NEEDS_REVIEW", "FAILED"}:
+                links["manual-review"] = link(href + "review/", "POST")
             if instance.candidate_id:
                 links["candidate"] = link(RESOURCE_PATHS["Candidate"].format(id=instance.candidate_id))
             if instance.application_id:

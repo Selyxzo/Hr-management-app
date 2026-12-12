@@ -188,13 +188,13 @@ def process_recruitment_email(self, email_id):
                     return _set_needs_review(email, classification, result, confidence)
                 position_title = _clean_text(result.get("position_title", ""), "position_title", 150)
                 position = JobPosition.objects.filter(status=JobPosition.Status.OPEN, title__iexact=position_title).first()
-                if not position:
-                    return _set_needs_review(email, classification, result, confidence)
                 match_score = result.get("match_score")
                 if match_score is not None and (
                     isinstance(match_score, bool) or not isinstance(match_score, int) or not 0 <= match_score <= 100
                 ):
                     return _set_needs_review(email, classification, result, confidence)
+                if position is None:
+                    match_score = None
                 skills = _clean_list(result.get("skills"), "skills")
                 experience = _clean_list(result.get("experience"), "experience")
                 education = _clean_list(result.get("education"), "education")
@@ -226,7 +226,10 @@ def process_recruitment_email(self, email_id):
                         "ai_analysis": {
                             "skills": skills, "experience": experience, "education": education,
                             "languages": languages,
-                            "match_explanation": _clean_text(result.get("match_explanation", ""), "match_explanation", 5000),
+                            "match_explanation": (
+                                _clean_text(result.get("match_explanation", ""), "match_explanation", 5000)
+                                if position else ""
+                            ),
                         },
                     },
                 )

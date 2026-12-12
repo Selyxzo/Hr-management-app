@@ -11,6 +11,8 @@ from recruitment.models import (
     CandidateNote,
     ApplicationActivity,
 )
+from employees.models import Employee
+from leave_management.models import LeaveType
 
 
 class JobPositionSerializer(HypermediaModelSerializer):
@@ -154,6 +156,54 @@ class RecruitmentEmailSerializer(HypermediaModelSerializer):
         read_only_fields = fields
 
 
+class EmailManualReviewSerializer(StrictSerializer):
+    action = serializers.ChoiceField(choices=["APPLICATION", "LEAVE_REQUEST", "OFFBOARDING", "DISMISS"])
+    candidate_email = serializers.EmailField(required=False)
+    first_name = serializers.CharField(required=False, allow_blank=True, max_length=100)
+    last_name = serializers.CharField(required=False, allow_blank=True, max_length=100)
+    phone = serializers.CharField(required=False, allow_blank=True, max_length=30)
+    position_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    employee_id = serializers.PrimaryKeyRelatedField(
+        source="employee", queryset=Employee.objects.filter(status=Employee.Status.ACTIVE), required=False
+    )
+    leave_type_id = serializers.PrimaryKeyRelatedField(
+        source="leave_type", queryset=LeaveType.objects.filter(is_active=True), required=False
+    )
+    start_date = serializers.DateField(required=False)
+    end_date = serializers.DateField(required=False)
+    notification_date = serializers.DateField(required=False)
+    last_working_day = serializers.DateField(required=False)
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=5000)
+
+    def validate(self, attrs):
+        action = attrs["action"]
+        allowed = {
+            "APPLICATION": {"action", "candidate_email", "first_name", "last_name", "phone", "position_id"},
+            "LEAVE_REQUEST": {"action", "employee_id", "leave_type_id", "start_date", "end_date", "reason"},
+            "OFFBOARDING": {"action", "employee_id", "notification_date", "last_working_day", "reason"},
+            "DISMISS": {"action"},
+        }[action]
+        extra = set(getattr(self, "initial_data", {})) - allowed
+        if extra:
+            raise serializers.ValidationError({key: "This field does not apply to the selected review action." for key in sorted(extra)})
+        required = {
+            "APPLICATION": {"candidate_email"},
+            "LEAVE_REQUEST": {"employee_id", "leave_type_id", "start_date", "end_date"},
+            "OFFBOARDING": {"employee_id", "notification_date", "last_working_day"},
+            "DISMISS": set(),
+        }[action]
+        missing = required - set(getattr(self, "initial_data", {}))
+        if missing:
+            raise serializers.ValidationError({key: "This field is required for the selected review action." for key in sorted(missing)})
+        if action == "APPLICATION" and not (attrs.get("first_name", "").strip() or attrs.get("last_name", "").strip()):
+            raise serializers.ValidationError({"first_name": "Provide at least a first or last name."})
+        if action == "LEAVE_REQUEST" and attrs["start_date"] > attrs["end_date"]:
+            raise serializers.ValidationError({"end_date": "End date cannot be before start date."})
+        if action == "OFFBOARDING" and attrs["notification_date"] > attrs["last_working_day"]:
+            raise serializers.ValidationError({"last_working_day": "Last working day cannot be before the notice date."})
+        return attrs
+
+
 class ApplicationActivitySerializer(HypermediaModelSerializer):
     actor_email = serializers.EmailField(
         source="actor.email",
@@ -210,7 +260,8 @@ class ApplicationListSerializer(HypermediaModelSerializer):
     )
     position_title = serializers.CharField(
         source="position.title",
-        read_only=True
+        read_only=True,
+        allow_null=True,
     )
 
     class Meta:
@@ -248,7 +299,23 @@ class ApplicationDetailSerializer(ApplicationListSerializer):
 
 class ApplicationCreateSerializer(StrictSerializer):
     candidate_id = serializers.UUIDField()
-    position_id = serializers.IntegerField()
+    position_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+
+    def validate_position_id(self, value):
+        if value is not None and not JobPosition.objects.filter(
+            pk=value, status=JobPosition.Status.OPEN
+        ).exists():
+            raise serializers.ValidationError("Select an open position, or leave this blank.")
+        return value
+
+
+class ApplicationPositionSerializer(StrictSerializer):
+    position_id = serializers.PrimaryKeyRelatedField(
+        source="position",
+        queryset=JobPosition.objects.filter(status=JobPosition.Status.OPEN),
+        required=True,
+        allow_null=True,
+    )
 
 
 class ApplicationStatusSerializer(StrictSerializer):

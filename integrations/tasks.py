@@ -80,10 +80,10 @@ def get_attachment_type(filename):
     retry_kwargs={"max_retries": 3},
 )
 def synchronize_gmail(self):
-    client = gmail_service.get_client()
     connection = GmailConnection.objects.first()
     if not connection:
-        raise ValueError("Gmail is not connected.")
+        return {"imported": 0, "skipped": "gmail_not_connected"}
+    client = gmail_service.get_client()
 
     page_token = None
     imported = 0

@@ -1,13 +1,12 @@
-# HR Management Backend
+# HeiMa HR Management System
 
 A Django REST Framework backend for HR operations, including employee and
 recruitment APIs. The recruitment email pipeline connects a Gmail mailbox,
 queues message processing with Celery, and uses Gemini to classify emails and
 extract candidate information.
 
-> **Scope:** this repository contains the backend and its APIs. It does not
-> include the React interface mentioned in the original implementation plan.
-> The stack is configured for local development and is not production-ready.
+> **Scope:** this repository contains the Django API and a React/Vite frontend.
+> Both are configured for local development and are not production-ready.
 
 ## Architecture
 
@@ -27,6 +26,29 @@ Django / DRF ───── PostgreSQL
                               ├── calls Gemini for structured analysis
                               └── saves results through recruitment models
 ```
+
+## Frontend
+
+The React application lives in `frontend/`. It uses React Router, TanStack
+Query, Zustand, and English/Romanian translations. Its HR workspace includes
+the employee directory, recruitment pipeline and email review, leave requests,
+offboarding checklists, and Gmail integration settings. Email retry and workflow
+actions follow API hypermedia links; Gmail can be disconnected and replaced
+without deleting previously imported recruiting records.
+
+Start the backend using Docker Compose, then run the frontend in a separate
+terminal:
+
+```bash
+cd frontend
+cp .env.example .env.local
+npm install
+npm run dev
+```
+
+The frontend is served at `http://localhost:5173`; configure
+`VITE_API_BASE_URL` in `frontend/.env.local` if the API uses another address.
+See `frontend/src/features/` for the feature-based component structure.
 
 ### Services
 
@@ -194,11 +216,16 @@ status and body `status` member match. See
 | `/api/recruitment/candidates/` | Candidates and candidate notes |
 | `/api/recruitment/candidates/{id}/notes/{id}/` | Read a candidate note |
 | `/api/recruitment/applications/` | Applications and application status |
+| `POST /api/recruitment/applications/` | Create an application with a candidate and optional open position |
+| `POST /api/recruitment/applications/{id}/position/` | Assign, change, or clear an application position |
 | `GET /api/recruitment/emails/` | Recruitment email inbox |
 | `GET /api/integrations/gmail/connect/` | Generate a Google authorization URL |
 | `GET /api/integrations/gmail/callback/` | Google OAuth callback; signed state expires after 10 minutes |
 | `GET /api/integrations/gmail/status/` | Gmail connection status |
 | `POST /api/integrations/gmail/sync/` | Queue an immediate Gmail synchronization |
+| `POST /api/integrations/gmail/disconnect/` | Remove the saved Gmail connection; imported HR records are retained |
+| `POST /api/recruitment/emails/{id}/process/` | Retry processing an email that is pending, failed, or needs review |
+| `POST /api/recruitment/emails/{id}/review/` | Manually create an application, leave request, or offboarding process from a failed or review-needed email, or dismiss it |
 | `/api/leave/types/` | List active leave types; HR can create and edit types |
 | `/api/leave/requests/` | List visible requests or submit a personal request |
 | `/api/leave/requests/{id}/` | Read a request visible to the authenticated user |
@@ -359,6 +386,11 @@ exists and is active.
 7. Low-confidence, incomplete, unmatched, or invalid messages are marked
    `NEEDS_REVIEW`. The email API response includes `workflow_type` and
    `workflow_record_id` when a workflow record was created.
+
+HR can manually resolve `NEEDS_REVIEW` and `FAILED` emails from the frontend
+inbox by creating the appropriate application, leave request, or offboarding
+process, or by marking the message as reviewed without a workflow. Applications
+may remain unassigned and can be attached to an open position later.
 
 AI output is informational. It may create a candidate and an application with
 status `NEW`, or create a pending leave request or an offboarding checklist.

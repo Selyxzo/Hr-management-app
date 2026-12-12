@@ -60,7 +60,7 @@ class OffboardingListCreateView(HRAPIView):
             if status_value not in OffboardingProcess.Status.values:
                 raise ValidationError({"status": "Invalid offboarding status."})
             processes = processes.filter(status=status_value)
-        return Response(ProcessReadSerializer(processes, many=True).data)
+        return Response(ProcessReadSerializer(processes, many=True, context={"request": request}).data)
 
     def post(self, request):
         serializer = ProcessCreateSerializer(data=request.data)
@@ -69,7 +69,7 @@ class OffboardingListCreateView(HRAPIView):
             process = service.create_process(created_by=request.user, **serializer.validated_data)
         except DjangoValidationError as exc:
             raise ValidationError(getattr(exc, "message_dict", exc.messages))
-        return Response(ProcessReadSerializer(process).data, status=status.HTTP_201_CREATED)
+        return Response(ProcessReadSerializer(process, context={"request": request}).data, status=status.HTTP_201_CREATED)
 
 
 class OffboardingDetailView(HRAPIView):
@@ -80,7 +80,7 @@ class OffboardingDetailView(HRAPIView):
             raise Http404
 
     def get(self, request, process_id):
-        return Response(ProcessReadSerializer(self.get_process(process_id)).data)
+        return Response(ProcessReadSerializer(self.get_process(process_id), context={"request": request}).data)
 
 
 
@@ -92,7 +92,7 @@ class OffboardingTaskListView(HRAPIView):
                 OffboardingProcess.objects.get(pk=process_id)
         except OffboardingProcess.DoesNotExist:
             raise Http404
-        return Response(TaskReadSerializer(tasks, many=True).data)
+        return Response(TaskReadSerializer(tasks, many=True, context={"request": request}).data)
 
 
 class OffboardingTaskDetailView(HRAPIView):
@@ -101,7 +101,7 @@ class OffboardingTaskDetailView(HRAPIView):
             task = OffboardingTask.objects.select_related("process").get(pk=task_id)
         except OffboardingTask.DoesNotExist:
             raise Http404
-        return Response(TaskReadSerializer(task).data)
+        return Response(TaskReadSerializer(task, context={"request": request}).data)
 
 
 class OffboardingActionView(HRAPIView):
@@ -118,7 +118,7 @@ class OffboardingActionView(HRAPIView):
         except DjangoValidationError as exc:
             raise ValidationError(getattr(exc, "message_dict", exc.messages))
         process = OffboardingProcess.objects.select_related("employee", "created_by").prefetch_related("tasks").get(pk=process.pk)
-        return Response(ProcessReadSerializer(process).data)
+        return Response(ProcessReadSerializer(process, context={"request": request}).data)
 
 
 class OffboardingTaskActionView(HRAPIView):
@@ -129,4 +129,4 @@ class OffboardingTaskActionView(HRAPIView):
             raise Http404
         except DjangoValidationError as exc:
             raise ValidationError(getattr(exc, "message_dict", exc.messages))
-        return Response(TaskReadSerializer(task).data)
+        return Response(TaskReadSerializer(task, context={"request": request}).data)

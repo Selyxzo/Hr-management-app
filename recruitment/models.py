@@ -128,6 +128,8 @@ class Application(models.Model):
     position = models.ForeignKey(
         JobPosition,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="applications"
     )
 
@@ -163,7 +165,7 @@ class Application(models.Model):
         ]
 
     def __str__(self):
-        return f"{self.candidate.email} - {self.position.title}"
+        return f"{self.candidate.email} - {self.position.title if self.position else 'Unassigned'}"
 
 
 class RecruitmentEmail(models.Model):

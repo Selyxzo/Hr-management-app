@@ -203,15 +203,13 @@ class RecruitmentService(BaseRecruitmentService):
     @transaction.atomic
     def create_application(self, candidate_id, position_id, actor=None):
         candidate = Candidate.objects.get(pk=candidate_id)
-
-        position = JobPosition.objects.select_for_update().get(
-            pk=position_id
-        )
-
-        if position.status != JobPosition.Status.OPEN:
-            raise ValidationError(
-                {"position": "Applications are only allowed for open positions."}
-            )
+        position = None
+        if position_id is not None:
+            position = JobPosition.objects.select_for_update().get(pk=position_id)
+            if position.status != JobPosition.Status.OPEN:
+                raise ValidationError(
+                    {"position": "Applications are only allowed for open positions."}
+                )
 
         application = Application.objects.create(
             candidate=candidate,
@@ -225,6 +223,27 @@ class RecruitmentService(BaseRecruitmentService):
             description="Application created."
         )
 
+        return application
+
+    @transaction.atomic
+    def assign_application_position(self, application_id, position, actor):
+        application = Application.objects.select_for_update().get(pk=application_id)
+        if application.status in {Application.Status.HIRED, Application.Status.REJECTED}:
+            raise ValidationError("A closed application cannot change position.")
+        old_position = application.position
+        if old_position == position:
+            return application
+        application.position = position
+        application.save(update_fields=["position", "updated_at"])
+        ApplicationActivity.objects.create(
+            application=application,
+            actor=actor,
+            action="POSITION_ASSIGNED" if position else "POSITION_UNASSIGNED",
+            description=(
+                f"Position set to {position.title}." if position
+                else "Application returned to the unassigned queue."
+            ),
+        )
         return application
 
     @transaction.atomic
