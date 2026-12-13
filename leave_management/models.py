@@ -26,6 +26,65 @@ class LeaveType(models.Model):
         return self.name
 
 
+class LeaveApprovalSettings(models.Model):
+    class Mode(models.TextChoices):
+        MANUAL = "MANUAL", "Manual review"
+        AUTOMATIC = "AUTOMATIC", "Automatic approval"
+        HYBRID = "HYBRID", "Hybrid approval"
+
+    class ProcessingMode(models.TextChoices):
+        MANUAL = "MANUAL", "Manual review"
+        AUTOMATIC = "AUTOMATIC", "Automatic processing"
+
+    singleton_key = models.CharField(max_length=20, unique=True, default="leave-approval")
+    mode = models.CharField(
+        max_length=10,
+        choices=Mode.choices,
+        default=Mode.MANUAL,
+    )
+    hybrid_max_days = models.PositiveSmallIntegerField(default=5)
+    recruitment_mode = models.CharField(
+        max_length=10,
+        choices=ProcessingMode.choices,
+        default=ProcessingMode.MANUAL,
+    )
+    recruitment_auto_min_confidence = models.FloatField(
+        default=0.85,
+    )
+    offboarding_mode = models.CharField(
+        max_length=10,
+        choices=ProcessingMode.choices,
+        default=ProcessingMode.MANUAL,
+    )
+    offboarding_auto_min_confidence = models.FloatField(
+        default=0.85,
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="leave_approval_setting_updates",
+    )
+
+    class Meta:
+        verbose_name = "leave approval setting"
+        verbose_name_plural = "leave approval settings"
+
+    def save(self, *args, **kwargs):
+        self.singleton_key = "leave-approval"
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def get_solo(cls):
+        settings_row, _ = cls.objects.get_or_create(singleton_key="leave-approval")
+        return settings_row
+
+    def __str__(self):
+        return f"Leave approvals: {self.get_mode_display()}"
+
+
 class LeaveRequest(models.Model):
     class Status(models.TextChoices):
         PENDING = "PENDING", "Pending"
@@ -55,6 +114,15 @@ class LeaveRequest(models.Model):
         max_length=10,
         choices=Status.choices,
         default=Status.PENDING,
+    )
+    is_archived = models.BooleanField(default=False, db_index=True)
+    archived_at = models.DateTimeField(null=True, blank=True)
+    archived_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="archived_leave_requests",
     )
     submitted_at = models.DateTimeField(auto_now_add=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
@@ -95,6 +163,10 @@ class LeaveApproval(models.Model):
         REJECTED = "REJECTED", "Rejected"
         CANCELLED = "CANCELLED", "Cancelled"
 
+    class Source(models.TextChoices):
+        MANUAL = "MANUAL", "Manual"
+        SYSTEM = "SYSTEM", "System"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     leave_request = models.ForeignKey(
         LeaveRequest,
@@ -104,7 +176,14 @@ class LeaveApproval(models.Model):
     approver = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="leave_approval_events",
+    )
+    source = models.CharField(
+        max_length=10,
+        choices=Source.choices,
+        default=Source.MANUAL,
     )
     decision = models.CharField(max_length=10, choices=Decision.choices)
     comments = models.TextField(blank=True)

@@ -128,11 +128,14 @@ class EmailAttachmentSerializer(HypermediaModelSerializer):
 class RecruitmentEmailSerializer(HypermediaModelSerializer):
 
     attachments = EmailAttachmentSerializer(many=True, read_only=True)
+    ai_suggestions = serializers.SerializerMethodField()
 
     class Meta:
         model = RecruitmentEmail
         fields = [
             "id",
+            "source_provider",
+            "source_reference",
             "gmail_message_id",
             "gmail_thread_id",
             "candidate",
@@ -146,14 +149,52 @@ class RecruitmentEmailSerializer(HypermediaModelSerializer):
             "classification",
             "processing_status",
             "ai_summary",
+            "ai_review_note",
             "ai_confidence",
+            "ai_suggestions",
             "workflow_type",
             "workflow_record_id",
+            "is_archived",
+            "archived_at",
             "attachments",
             "created_at",
         ]
 
         read_only_fields = fields
+
+    def get_ai_suggestions(self, obj):
+        metadata = obj.raw_metadata if isinstance(obj.raw_metadata, dict) else {}
+        suggestions = metadata.get("ai_suggestions", {})
+        return suggestions if isinstance(suggestions, dict) else {}
+
+
+class ManualRecruitmentInputSerializer(StrictSerializer):
+    subject = serializers.CharField(required=False, allow_blank=True, max_length=500)
+    sender = serializers.EmailField(required=False, default="manual-upload@manual.invalid")
+    recipient = serializers.EmailField(required=False, default="hr@workspace.local")
+    body = serializers.CharField(required=False, allow_blank=True)
+    classification_hint = serializers.ChoiceField(
+        choices=[
+            "APPLICATION",
+            "LEAVE_REQUEST",
+            "OFFBOARDING",
+            "FOLLOW_UP",
+            "INTERVIEW",
+            "OTHER",
+            "UNKNOWN",
+        ],
+        required=False,
+        default="UNKNOWN",
+    )
+    force_hr_review = serializers.BooleanField(required=False, default=False)
+    employee_id = serializers.PrimaryKeyRelatedField(
+        queryset=Employee.objects.filter(status=Employee.Status.ACTIVE),
+        required=False,
+        write_only=True,
+    )
+
+    def validate(self, attrs):
+        return attrs
 
 
 class EmailManualReviewSerializer(StrictSerializer):
@@ -258,6 +299,11 @@ class ApplicationListSerializer(HypermediaModelSerializer):
         source="candidate.email",
         read_only=True
     )
+    position_title_suggestion = serializers.SerializerMethodField()
+    hired_employee_id = serializers.IntegerField(
+        read_only=True,
+        allow_null=True,
+    )
     position_title = serializers.CharField(
         source="position.title",
         read_only=True,
@@ -273,6 +319,8 @@ class ApplicationListSerializer(HypermediaModelSerializer):
             "candidate_email",
             "position",
             "position_title",
+            "position_title_suggestion",
+            "hired_employee_id",
             "status",
             "ai_summary",
             "ai_match_score",
@@ -283,6 +331,11 @@ class ApplicationListSerializer(HypermediaModelSerializer):
 
     def get_candidate_name(self, obj):
         return f"{obj.candidate.first_name} {obj.candidate.last_name}".strip()
+
+    def get_position_title_suggestion(self, obj):
+        ai_analysis = obj.ai_analysis if isinstance(obj.ai_analysis, dict) else {}
+        value = ai_analysis.get("position_title", "")
+        return value if isinstance(value, str) else ""
 
 
 class ApplicationDetailSerializer(ApplicationListSerializer):
@@ -324,6 +377,25 @@ class ApplicationStatusSerializer(StrictSerializer):
         required=False,
         allow_blank=True
     )
+    position_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    position_title = serializers.CharField(required=False, allow_blank=True, max_length=150)
+    department = serializers.CharField(required=False, allow_blank=True, max_length=100)
+    employment_type = serializers.ChoiceField(
+        choices=Employee.EmploymentType.choices,
+        required=False,
+        default=Employee.EmploymentType.FULL_TIME,
+    )
+    hire_date = serializers.DateField(required=False)
+    salary = serializers.DecimalField(
+        required=False,
+        allow_null=True,
+        max_digits=12,
+        decimal_places=2,
+        min_value=0,
+    )
+
+    def validate(self, attrs):
+        return attrs
 
 
 class CandidateNoteCreateSerializer(StrictSerializer):

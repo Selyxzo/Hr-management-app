@@ -116,13 +116,17 @@ class EmployeeService(BaseEmployeeService):
                 "email": "An employee with this email already exists."
             })
 
-        return Employee.objects.create(**data)
+        employee = Employee.objects.create(**data)
+        from leave_management.services.annual_leave_service import (
+            ensure_annual_leave_balance,
+        )
+
+        ensure_annual_leave_balance(employee)
+        return employee
 
     @transaction.atomic
     def update(self, employee: Employee, **data) -> Employee:
-        employee = self.get_queryset().select_for_update().get(
-            pk=employee.pk
-        )
+        employee = Employee.objects.select_for_update().get(pk=employee.pk)
 
         invalid_fields = set(data) - self.ALLOWED_UPDATE_FIELDS
 
@@ -182,7 +186,7 @@ class EmployeeService(BaseEmployeeService):
         status: str,
         termination_date=None
     ) -> Employee:
-        employee = self.get_queryset().select_for_update().get(
+        employee = Employee.objects.select_for_update().get(
             pk=employee.pk
         )
 
@@ -217,5 +221,12 @@ class EmployeeService(BaseEmployeeService):
             "termination_date",
             "updated_at"
         ])
+
+        if status == Employee.Status.ACTIVE:
+            from leave_management.services.annual_leave_service import (
+                ensure_annual_leave_balance,
+            )
+
+            ensure_annual_leave_balance(employee)
 
         return employee

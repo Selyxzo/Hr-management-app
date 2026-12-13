@@ -2,7 +2,7 @@ from rest_framework import serializers
 from common.api import HypermediaModelSerializer, StrictSerializer
 
 from accounts.models import User
-from employees.models import Employee
+from employees.models import Employee, EmployeeCV
 
 
 class EmployeeWriteSerializer(HypermediaModelSerializer):
@@ -124,3 +124,20 @@ class EmployeeStatusSerializer(StrictSerializer):
             })
 
         return attrs
+
+
+class EmployeeCVSerializer(serializers.ModelSerializer):
+    attachment_type = serializers.CharField(default="CV", read_only=True)
+
+    class Meta:
+        model = EmployeeCV
+        fields = [
+            "id",
+            "original_filename",
+            "mime_type",
+            "file_size",
+            "attachment_type",
+            "file",
+            "created_at",
+        ]
+        read_only_fields = fields

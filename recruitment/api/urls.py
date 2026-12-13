@@ -15,6 +15,9 @@ from recruitment.api.views import (
     RecruitmentEmailDetailView,
     RecruitmentEmailProcessView,
     RecruitmentEmailManualReviewView,
+    RecruitmentEmailActionView,
+    RecruitmentEmailBulkActionView,
+    RecruitmentEmailManualImportView,
 )
 
 
@@ -52,7 +55,32 @@ urlpatterns = [
 
     # Inbox
     path("emails/", RecruitmentEmailListView.as_view()),
+    path("emails/import/", RecruitmentEmailManualImportView.as_view()),
     path("emails/<uuid:email_id>/", RecruitmentEmailDetailView.as_view()),
     path("emails/<uuid:email_id>/process/", RecruitmentEmailProcessView.as_view()),
     path("emails/<uuid:email_id>/review/", RecruitmentEmailManualReviewView.as_view()),
+    path(
+        "emails/<uuid:email_id>/archive/",
+        RecruitmentEmailActionView.as_view(action="archive"),
+    ),
+    path(
+        "emails/<uuid:email_id>/restore/",
+        RecruitmentEmailActionView.as_view(action="restore"),
+    ),
+    path(
+        "emails/<uuid:email_id>/delete/",
+        RecruitmentEmailActionView.as_view(action="delete"),
+    ),
+    path(
+        "emails/bulk/archive/",
+        RecruitmentEmailBulkActionView.as_view(action="archive"),
+    ),
+    path(
+        "emails/bulk/restore/",
+        RecruitmentEmailBulkActionView.as_view(action="restore"),
+    ),
+    path(
+        "emails/bulk/delete/",
+        RecruitmentEmailBulkActionView.as_view(action="delete"),
+    ),
 ]

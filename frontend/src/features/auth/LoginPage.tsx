@@ -9,8 +9,10 @@ import { request, ApiError } from '../../lib/api/client';
 import { useAuth } from './store';
 import { Button } from '../../components/ui';
 import type { User } from '../../lib/api/types';
+import { useTranslation } from 'react-i18next';
 
 export function LoginPage() {
+    const { t } = useTranslation();
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [message, setMessage] = useState('');
@@ -77,24 +79,20 @@ export function LoginPage() {
             <div className="login-aside">
                 <div className="brand login-brand">
                     <span className="brand-mark">H</span>
-                    <span>
-                        HeiMa<span className="brand-period">.</span>
-                    </span>
+                    <span>HR Workspace</span>
                 </div>
 
                 <div className="login-quote">
-                    <div className="eyebrow">THE PEOPLE DESK</div>
+                    <div className="eyebrow">{t('peopleDesk')}</div>
 
-                    <h1>Make room for the work that matters.</h1>
+                    <h1>{t('loginHeadline')}</h1>
 
                     <p>
-                        One calm place for your people, hiring,
-                        and everyday operations.
+                        {t('loginDescription')}
                     </p>
                 </div>
 
                 <div className="login-aside-foot">
-                    Human resources, made clear
                     <span>© 2026</span>
                 </div>
             </div>
@@ -105,14 +103,14 @@ export function LoginPage() {
                         <LockKeyhole size={19} />
                     </span>
 
-                    <div className="eyebrow">WELCOME BACK</div>
+                    <div className="eyebrow">{t('welcomeBack')}</div>
 
-                    <h2>Sign in to HeiMa</h2>
+                    <h2>{t('signInTitle')}</h2>
 
-                    <p>Use your work account to continue.</p>
+                    <p>{t('loginPrompt')}</p>
 
                     <label>
-                        Email address
+                        {t('emailAddress')}
                         <input
                             autoComplete="username"
                             type="email"
@@ -126,7 +124,7 @@ export function LoginPage() {
                     </label>
 
                     <label>
-                        Password
+                        {t('password')}
                         <input
                             autoComplete="current-password"
                             type="password"
@@ -135,7 +133,7 @@ export function LoginPage() {
                             onChange={(event) =>
                                 setPassword(event.target.value)
                             }
-                            placeholder="Enter your password"
+                            placeholder={t('enterPassword')}
                         />
                     </label>
 
@@ -150,17 +148,17 @@ export function LoginPage() {
                         disabled={login.isPending}
                     >
                         {login.isPending ? (
-                            'Signing in…'
+                            t('signingIn')
                         ) : (
                             <>
-                                Continue
+                                {t('continue')}
                                 <ArrowRight size={16} />
                             </>
                         )}
                     </Button>
 
                     <small className="login-note">
-                        Access is managed by your organization.
+                        {t('loginManaged')}
                     </small>
                 </form>
             </div>

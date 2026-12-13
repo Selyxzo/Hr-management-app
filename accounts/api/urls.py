@@ -6,6 +6,7 @@ from accounts.api.views import (
     UserActivationView,
     UserDeactivationView,
     CurrentUserView,
+    CurrentUserPasswordView,
     LoginView,
     RefreshTokenView,
 )
@@ -18,6 +19,7 @@ urlpatterns = [
 
     # Current user
     path("me/", CurrentUserView.as_view(), name="current-user"),
+    path("me/password/", CurrentUserPasswordView.as_view(), name="current-user-password"),
 
     # User management
     path("users/", UserListCreateView.as_view(), name="user-list-create"),

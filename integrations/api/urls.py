@@ -6,6 +6,11 @@ from integrations.api.views import (
     GmailStatusView,
     GmailSyncView,
     GmailDisconnectView,
+    OutlookConnectView,
+    OutlookCallbackView,
+    OutlookStatusView,
+    OutlookSyncView,
+    OutlookDisconnectView,
 )
 
 urlpatterns = [
@@ -14,4 +19,9 @@ urlpatterns = [
     path("gmail/status/", GmailStatusView.as_view()),
     path("gmail/sync/", GmailSyncView.as_view()),
     path("gmail/disconnect/", GmailDisconnectView.as_view()),
+    path("outlook/connect/", OutlookConnectView.as_view()),
+    path("outlook/callback/", OutlookCallbackView.as_view()),
+    path("outlook/status/", OutlookStatusView.as_view()),
+    path("outlook/sync/", OutlookSyncView.as_view()),
+    path("outlook/disconnect/", OutlookDisconnectView.as_view()),
 ]

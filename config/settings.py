@@ -49,6 +49,8 @@ AUTH_USER_MODEL = "accounts.User"
 # Application definition
 
 INSTALLED_APPS = [
+    "daphne",
+    "channels",
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -60,6 +62,7 @@ INSTALLED_APPS = [
     "corsheaders",
 
     "accounts",
+    "common.apps.CommonConfig",
     "employees",
     "recruitment",
     "leave_management",
@@ -178,6 +181,21 @@ CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_TIME_LIMIT = 300
 CELERY_TASK_SOFT_TIME_LIMIT = 270
 
+ASGI_APPLICATION = "config.asgi.application"
+
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_redis.core.RedisChannelLayer",
+        "CONFIG": {
+            "hosts": [{
+                "address": os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+                # Must exceed channels_redis's 5-second blocking receive timeout.
+                "socket_timeout": 10,
+            }],
+        },
+    },
+}
+
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_TASK_ACKS_LATE = True
 
@@ -198,11 +216,28 @@ GMAIL_REDIRECT_URI = os.getenv(
 )
 GMAIL_ENCRYPTION_KEY = os.getenv("GMAIL_ENCRYPTION_KEY")
 
+MICROSOFT_CLIENT_ID = os.getenv("MICROSOFT_CLIENT_ID")
+MICROSOFT_CLIENT_SECRET = os.getenv("MICROSOFT_CLIENT_SECRET")
+MICROSOFT_TENANT_ID = os.getenv("MICROSOFT_TENANT_ID", "common")
+MICROSOFT_REDIRECT_URI = os.getenv(
+    "MICROSOFT_REDIRECT_URI",
+    "http://localhost:8000/api/integrations/outlook/callback/",
+)
+
+FRONTEND_DASHBOARD_URL = os.getenv(
+    "FRONTEND_DASHBOARD_URL",
+    "http://localhost:5173/app/dashboard",
+)
+
 from celery.schedules import crontab
 
 CELERY_BEAT_SCHEDULE = {
     "synchronize-gmail-every-five-minutes": {
         "task": "integrations.tasks.synchronize_gmail",
         "schedule": crontab(minute="*/5"),
+    },
+    "allocate-annual-leave-balances-daily": {
+        "task": "leave_management.tasks.allocate_annual_leave_balances",
+        "schedule": crontab(hour=0, minute=5),
     },
 }

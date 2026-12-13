@@ -3,6 +3,7 @@ from django.contrib import admin
 from leave_management.models import (
     LeaveApproval,
     LeaveBalance,
+    LeaveApprovalSettings,
     LeaveRequest,
     LeaveType,
 )
@@ -21,6 +22,25 @@ class LeaveTypeAdmin(admin.ModelAdmin):
     list_filter = ("is_active", "is_paid", "requires_approval")
     search_fields = ("name", "description")
     readonly_fields = ("created_at", "updated_at")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(LeaveApprovalSettings)
+class LeaveApprovalSettingsAdmin(admin.ModelAdmin):
+    list_display = (
+        "mode",
+        "hybrid_max_days",
+        "recruitment_mode",
+        "offboarding_mode",
+        "updated_by",
+        "updated_at",
+    )
+    readonly_fields = ("singleton_key", "updated_at", "updated_by")
+
+    def has_add_permission(self, request):
+        return False
 
     def has_delete_permission(self, request, obj=None):
         return False

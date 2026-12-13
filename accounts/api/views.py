@@ -15,6 +15,7 @@ from accounts.api.serializers import (
     UserUpdateSerializer,
     UserReadSerializer,
     MeUpdateSerializer,
+    PasswordChangeSerializer,
 )
 from accounts.api.permissions import IsHRManager
 
@@ -120,20 +121,37 @@ class CurrentUserView(APIView):
 
     def patch(self, request):
         serializer = MeUpdateSerializer(
+            instance=request.user,
             data=request.data,
             partial=True
         )
         serializer.is_valid(raise_exception=True)
 
+        update_data = dict(serializer.validated_data)
+        update_data.pop("current_password", None)
         try:
             user = user_service.update(
                 request.user,
-                **serializer.validated_data
+                **update_data
             )
         except DjangoValidationError as exc:
             handle_service_error(exc)
 
         return Response(UserReadSerializer(user).data)
+
+
+class CurrentUserPasswordView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = PasswordChangeSerializer(
+            data=request.data,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+        request.user.set_password(serializer.validated_data["new_password"])
+        request.user.save(update_fields=["password"])
+        return Response({"detail": "Password updated."})
 
 
 class StrictTokenObtainPairSerializer(StrictInputMixin, TokenObtainPairSerializer):

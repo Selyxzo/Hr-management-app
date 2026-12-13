@@ -9,6 +9,7 @@ from .base import BaseUserService
 class UserService(BaseUserService):
 
     ALLOWED_UPDATE_FIELDS = {
+        "email",
         "first_name",
         "last_name",
         "role",
@@ -61,6 +62,16 @@ class UserService(BaseUserService):
 
         if not user.is_active:
             raise ValidationError("Cannot update an inactive user.")
+
+        if "email" in data:
+            email = User.objects.normalize_email(data["email"].strip())
+            if User.objects.filter(email__iexact=email).exclude(
+                pk=user.pk
+            ).exists():
+                raise ValidationError({
+                    "email": "A user with this email already exists."
+                })
+            data["email"] = email
 
         for field, value in data.items():
             setattr(user, field, value)

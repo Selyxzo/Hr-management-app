@@ -67,3 +67,6 @@ vine==5.1.0
 wcwidth==0.9.6
 websockets==17.4
 anthropic
+channels==4.3.2
+daphne==4.2.1
+channels-redis==4.3.0

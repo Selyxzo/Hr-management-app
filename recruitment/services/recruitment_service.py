@@ -1,14 +1,18 @@
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 from uuid import UUID
 
+from employees.models import Employee
+from leave_management.services.annual_leave_service import ensure_annual_leave_balance
 from recruitment.models import (
     JobPosition,
     Candidate,
     Application,
     RecruitmentEmail,
+    EmailAttachment,
     CandidateNote,
     ApplicationActivity,
 )
@@ -33,13 +37,20 @@ class RecruitmentService(BaseRecruitmentService):
     # JOB POSITIONS
     # --------------------------------------------------
 
-    def get_positions(self, status=None):
+    def get_positions(self, status=None, search=None):
         queryset = JobPosition.objects.select_related("created_by")
 
         if status:
             if status not in JobPosition.Status.values:
                 raise ValidationError("Invalid position status.")
             queryset = queryset.filter(status=status)
+
+        if search:
+            queryset = queryset.filter(
+                Q(title__icontains=search)
+                | Q(department__icontains=search)
+                | Q(description__icontains=search)
+            )
 
         return queryset
 
@@ -104,8 +115,11 @@ class RecruitmentService(BaseRecruitmentService):
     # CANDIDATES
     # --------------------------------------------------
 
-    def get_candidates(self, search=None):
-        queryset = Candidate.objects.all()
+    def get_candidates(self, search=None, source=None):
+        hired_candidate_ids = Application.objects.filter(
+            status=Application.Status.HIRED
+        ).values("candidate_id")
+        queryset = Candidate.objects.exclude(pk__in=hired_candidate_ids)
 
         if search:
             from django.db.models import Q
@@ -116,12 +130,16 @@ class RecruitmentService(BaseRecruitmentService):
                 | Q(email__icontains=search)
             )
 
+        if source:
+            if source not in Candidate.Source.values:
+                raise ValidationError("Invalid candidate source.")
+            queryset = queryset.filter(source=source)
+
         return queryset
 
     def get_candidate(self, candidate_id):
         return Candidate.objects.prefetch_related(
             "applications",
-            "emails__attachments",
             "notes",
         ).get(pk=candidate_id)
 
@@ -178,7 +196,10 @@ class RecruitmentService(BaseRecruitmentService):
     # --------------------------------------------------
 
     def get_applications(self, position_id=None, status=None, search=None):
-        queryset = self.get_queryset()
+        hired_candidate_ids = Application.objects.filter(
+            status=Application.Status.HIRED
+        ).values("candidate_id")
+        queryset = self.get_queryset().exclude(candidate_id__in=hired_candidate_ids)
 
         if position_id:
             queryset = queryset.filter(position_id=position_id)
@@ -198,7 +219,7 @@ class RecruitmentService(BaseRecruitmentService):
                 | Q(position__title__icontains=search)
             )
 
-        return queryset
+        return queryset.distinct()
 
     @transaction.atomic
     def create_application(self, candidate_id, position_id, actor=None):
@@ -252,7 +273,8 @@ class RecruitmentService(BaseRecruitmentService):
         application_id,
         new_status,
         actor,
-        description=""
+        description="",
+        hire_data=None,
     ):
         application = Application.objects.select_for_update().get(
             pk=application_id
@@ -276,8 +298,107 @@ class RecruitmentService(BaseRecruitmentService):
         if old_status == new_status:
             return application
 
+        if new_status == Application.Status.HIRED:
+            hire_data = hire_data or {}
+            position = application.position
+
+            position_id = hire_data.get("position_id")
+            if position_id is not None:
+                position = JobPosition.objects.select_for_update().filter(
+                    pk=position_id,
+                    status=JobPosition.Status.OPEN,
+                ).first()
+                if not position:
+                    raise ValidationError({
+                        "position_id": "Select an open position.",
+                    })
+
+            if position is None:
+                position_title = str(hire_data.get("position_title", "")).strip()
+                department = str(hire_data.get("department", "")).strip()
+                if not position_title or not department:
+                    raise ValidationError({
+                        "position": "Provide a position title and department.",
+                    })
+
+                employment_type = hire_data.get(
+                    "employment_type",
+                    JobPosition.EmploymentType.FULL_TIME,
+                )
+                position = JobPosition.objects.select_for_update().filter(
+                    title__iexact=position_title,
+                    department__iexact=department,
+                ).first()
+                if position is None:
+                    salary = hire_data.get("salary")
+                    position = JobPosition.objects.create(
+                        title=position_title,
+                        department=department,
+                        description=f"Hired position for {position_title}.",
+                        employment_type=employment_type,
+                        salary_min=salary,
+                        salary_max=salary,
+                        status=JobPosition.Status.CLOSED,
+                        created_by=actor,
+                    )
+
+            candidate = application.candidate
+            employee = Employee.objects.select_for_update().filter(
+                email__iexact=candidate.email
+            ).first()
+            hire_date = hire_data.get("hire_date") or timezone.localdate()
+            employment_type = hire_data.get(
+                "employment_type",
+                position.employment_type,
+            )
+            salary = hire_data.get("salary")
+
+            if employee is None:
+                employee = Employee.objects.create(
+                    first_name=candidate.first_name,
+                    last_name=candidate.last_name,
+                    email=candidate.email,
+                    phone=candidate.phone,
+                    department=position.department,
+                    position=position.title,
+                    employment_type=employment_type,
+                    hire_date=hire_date,
+                    salary=salary,
+                    status=Employee.Status.ACTIVE,
+                )
+            else:
+                employee.department = position.department
+                employee.position = position.title
+                employee.employment_type = employment_type
+                employee.hire_date = hire_date
+                employee.status = Employee.Status.ACTIVE
+                employee.termination_date = None
+                if salary is not None:
+                    employee.salary = salary
+                employee.save(update_fields=[
+                    "department",
+                    "position",
+                    "employment_type",
+                    "hire_date",
+                    "status",
+                    "termination_date",
+                    "salary",
+                    "updated_at",
+                ])
+
+            ensure_annual_leave_balance(employee)
+            application.position = position
+            application.hired_employee = employee
+            position.status = JobPosition.Status.CLOSED
+            position.save(update_fields=["status", "updated_at"])
+
         application.status = new_status
-        application.save(update_fields=["status", "updated_at"])
+        application.save(update_fields=[
+            "status",
+            "position",
+            "hired_employee",
+            "updated_at",
+        ])
 
         ApplicationActivity.objects.create(
             application=application,
@@ -294,10 +415,26 @@ class RecruitmentService(BaseRecruitmentService):
     # EMAILS
     # --------------------------------------------------
 
-    def get_emails(self, application_id=None, processing_status=None):
+    def get_emails(
+        self,
+        application_id=None,
+        candidate_id=None,
+        employee_id=None,
+        processing_status=None,
+        archived=None,
+        classification=None,
+        workflow_type=None,
+        workflow_record_id=None,
+        search=None,
+    ):
         queryset = RecruitmentEmail.objects.select_related(
             "candidate", "application"
         ).prefetch_related("attachments")
+
+        if archived is True:
+            queryset = queryset.filter(is_archived=True)
+        elif archived is False:
+            queryset = queryset.filter(is_archived=False)
 
         if application_id:
             try:
@@ -306,6 +443,93 @@ class RecruitmentService(BaseRecruitmentService):
                 raise ValidationError({"application": "Invalid application ID."})
             queryset = queryset.filter(application_id=application_id)
 
+        if candidate_id:
+            try:
+                candidate_id = UUID(str(candidate_id))
+            except (TypeError, ValueError, AttributeError):
+                raise ValidationError({"candidate": "Invalid candidate ID."})
+            candidate_email = Candidate.objects.filter(
+                pk=candidate_id
+            ).values_list("email", flat=True).first()
+            if candidate_email is None:
+                raise ValidationError({"candidate": "Candidate not found."})
+            queryset = queryset.filter(
+                Q(candidate_id=candidate_id)
+                | Q(application__candidate_id=candidate_id)
+                | Q(sender__iexact=candidate_email)
+                | Q(recipient__iexact=candidate_email)
+            )
+
+        if employee_id:
+            try:
+                employee_id = int(employee_id)
+            except (TypeError, ValueError):
+                raise ValidationError({"employee": "Invalid employee ID."})
+            employee = Employee.objects.select_related("user").filter(
+                pk=employee_id
+            ).first()
+            if employee is None:
+                raise ValidationError({"employee": "Employee not found."})
+
+            candidate_ids = Candidate.objects.filter(
+                Q(email__iexact=employee.email)
+                | Q(applications__hired_employee_id=employee.pk)
+            ).values("pk")
+            related_emails = {employee.email.casefold()}
+            if employee.user and employee.user.email:
+                related_emails.add(employee.user.email.casefold())
+            for candidate_email in Candidate.objects.filter(
+                pk__in=candidate_ids
+            ).values_list("email", flat=True):
+                related_emails.add(candidate_email.casefold())
+
+            related_messages = Q(
+                candidate_id__in=candidate_ids
+            ) | Q(application__hired_employee_id=employee.pk) | Q(
+                application__candidate_id__in=candidate_ids
+            )
+            for address in related_emails:
+                related_messages |= Q(sender__iexact=address) | Q(
+                    recipient__iexact=address
+                )
+
+            from leave_management.models import LeaveRequest
+            from offboarding.models import OffboardingProcess
+
+            leave_request_ids = [
+                str(value)
+                for value in LeaveRequest.objects.filter(
+                    employee_id=employee.pk
+                ).values_list("pk", flat=True)
+            ]
+            offboarding_ids = [
+                str(value)
+                for value in OffboardingProcess.objects.filter(
+                    employee_id=employee.pk
+                ).values_list("pk", flat=True)
+            ]
+            if leave_request_ids:
+                related_messages |= Q(
+                    workflow_type="LEAVE_REQUEST",
+                    workflow_record_id__in=leave_request_ids,
+                )
+            if offboarding_ids:
+                related_messages |= Q(
+                    workflow_type="OFFBOARDING",
+                    workflow_record_id__in=offboarding_ids,
+                )
+            queryset = queryset.filter(related_messages)
+
+        if workflow_type:
+            if workflow_type not in {"LEAVE_REQUEST", "OFFBOARDING"}:
+                raise ValidationError({"workflow_type": "Invalid workflow type."})
+            queryset = queryset.filter(workflow_type=workflow_type)
+
+        if workflow_record_id:
+            queryset = queryset.filter(
+                workflow_record_id=str(workflow_record_id)
+            )
+
         if processing_status:
             if processing_status not in RecruitmentEmail.ProcessingStatus.values:
                 raise ValidationError("Invalid processing status.")
@@ -313,7 +537,31 @@ class RecruitmentService(BaseRecruitmentService):
                 processing_status=processing_status
             )
 
-        return queryset
+        if classification:
+            if classification not in RecruitmentEmail.Classification.values:
+                raise ValidationError("Invalid classification.")
+            queryset = queryset.filter(classification=classification)
+
+        if search:
+            queryset = queryset.filter(
+                Q(sender__icontains=search)
+                | Q(subject__icontains=search)
+                | Q(body__icontains=search)
+            )
+
+        return queryset.distinct()
+
+    def get_cv_attachments(self, *, candidate_id=None, employee_id=None):
+        if (candidate_id is None) == (employee_id is None):
+            raise ValueError("Provide exactly one candidate or employee ID.")
+        related_emails = self.get_emails(
+            candidate_id=candidate_id,
+            employee_id=employee_id,
+        )
+        return EmailAttachment.objects.filter(
+            email__in=related_emails,
+            attachment_type=EmailAttachment.AttachmentType.CV,
+        ).select_related("email").distinct()
 
     @transaction.atomic
     def record_email(self, data):

@@ -27,5 +27,6 @@ class APIRootView(APIView):
                 "leave-approvals": link("/api/leave/approvals/"),
                 "offboarding-processes": link("/api/offboarding/processes/"),
                 "gmail-status": link("/api/integrations/gmail/status/"),
+                "outlook-status": link("/api/integrations/outlook/status/"),
             },
         })

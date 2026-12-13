@@ -1,9 +1,143 @@
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router';
 import { ArrowUpRight, BriefcaseBusiness, CalendarDays, Users, UserRoundCheck } from 'lucide-react';
 import { Link } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { collection } from '../../lib/api/client';
 import type { Application, Employee, LeaveRequest, OffboardingProcess } from '../../lib/api/types';
 import { useAuth } from '../auth/store';
-import { DataTable, Loading, PageHeader, Panel, Problem, StatusBadge } from '../../components/ui';
-export function DashboardPage() { const { t } = useTranslation(); const isHr = useAuth((s) => s.user?.role === 'HR_MANAGER'); const employees = useQuery({ queryKey: ['employees'], queryFn: () => collection<Employee>('/api/employees/'), enabled: isHr }); const apps = useQuery({ queryKey: ['applications'], queryFn: () => collection<Application>('/api/recruitment/applications/'), enabled: isHr }); const leave = useQuery({ queryKey: ['leave'], queryFn: () => collection<LeaveRequest>('/api/leave/requests/') }); const off = useQuery({ queryKey: ['offboarding'], queryFn: () => collection<OffboardingProcess>('/api/offboarding/processes/'), enabled: isHr }); const queries = isHr ? [employees, apps, leave, off] : [leave]; const error = queries.find((q) => q.isError); const user = useAuth((s) => s.user); const metric = [{ label: 'Team members', value: employees.data?.length, Icon: Users, tone: 'blue', to: '/app/employees' }, { label: 'Open applications', value: apps.data?.filter((x) => !['HIRED','REJECTED'].includes(x.status)).length, Icon: BriefcaseBusiness, tone: 'violet', to: '/app/recruitment' }, { label: 'Requests to review', value: leave.data?.filter((x) => x.status === 'PENDING').length, Icon: CalendarDays, tone: 'amber', to: '/app/leave' }, { label: 'Active offboarding', value: off.data?.filter((x) => x.status === 'IN_PROGRESS').length, Icon: UserRoundCheck, tone: 'green', to: '/app/offboarding' }].filter((x) => isHr || x.to === '/app/leave'); return <><PageHeader eyebrow="PEOPLE OPERATIONS" title={`${t('welcome')}, ${user?.first_name || 'there'}`} description="Here’s what’s happening across your people operations today." action={isHr&&<Link className="button secondary" to="/app/employees">View directory <ArrowUpRight size={15}/></Link>}/>{error ? <Problem error={error.error} onRetry={() => queries.forEach((q) => q.refetch())}/> : <>{queries.some((q) => q.isLoading) ? <Loading/> : <div className="metric-grid" style={{gridTemplateColumns:`repeat(${metric.length}, minmax(0,1fr))`}}>{metric.map(({ label, value, Icon, tone, to }) => <Link className="metric-card" key={label} to={to}><div className={`metric-icon ${tone}`}><Icon size={18}/></div><span className="metric-caption">{label}<ArrowUpRight size={14}/></span><strong>{value ?? '—'}</strong><small>Across your workspace</small></Link>)}</div>}<div className="dashboard-grid">{isHr&&<Panel><div className="panel-heading"><div><span className="eyebrow">LATEST ACTIVITY</span><h2>Recent applications</h2></div><Link to="/app/recruitment" className="text-link">{t('viewAll')} <ArrowUpRight size={14}/></Link></div><DataTable headers={['Candidate','Position','Received','Status']}>{(apps.data || []).slice(0,5).map((a) => <tr key={a.id}><td><b>{a.candidate_name}</b><small className="cell-sub">{a.candidate_email}</small></td><td>{a.position_title}</td><td>{new Date(a.applied_at).toLocaleDateString()}</td><td><StatusBadge value={a.status}/></td></tr>)}</DataTable></Panel>}<Panel className="quick-panel"><span className="eyebrow">NEEDS YOUR ATTENTION</span><h2>Leave requests</h2>{(leave.data || []).filter((r) => r.status === 'PENDING').slice(0,4).map((r) => <div className="attention-row" key={r.id}><div className="attention-avatar">{r.employee_name.split(' ').map(x=>x[0]).join('')}</div><div><b>{r.employee_name}</b><small>{r.leave_type_name} · {r.total_days} days</small></div><StatusBadge value={r.status}/></div>)}{!leave.data?.some((r) => r.status === 'PENDING') && <p className="muted">You’re all caught up for now.</p>}<Link to="/app/leave" className="button secondary full-button">Open leave desk</Link></Panel></div></>}</> }
+import { Empty, Loading, PageHeader, Panel, Problem, StatusBadge } from '../../components/ui';
+
+export function DashboardPage() {
+  const { t } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [providerNotice, setProviderNotice] = useState('');
+  const isHr = useAuth((state) => state.user?.role === 'HR_MANAGER');
+  const user = useAuth((state) => state.user);
+  const employees = useQuery({
+    queryKey: ['employees'],
+    queryFn: () => collection<Employee>('/api/employees/'),
+    enabled: isHr,
+  });
+  const apps = useQuery({
+    queryKey: ['applications'],
+    queryFn: () => collection<Application>('/api/recruitment/applications/'),
+    enabled: isHr,
+  });
+  const leave = useQuery({
+    queryKey: ['leave'],
+    queryFn: () => collection<LeaveRequest>('/api/leave/requests/'),
+  });
+  const off = useQuery({
+    queryKey: ['offboarding'],
+    queryFn: () => collection<OffboardingProcess>('/api/offboarding/processes/'),
+    enabled: isHr,
+  });
+  const queries = isHr ? [employees, apps, leave, off] : [leave];
+  const error = queries.find((query) => query.isError);
+  const metric = [
+    { label: t('teamMembers'), value: employees.data?.length, Icon: Users, tone: 'blue', to: '/app/employees' },
+    { label: t('openApplications'), value: apps.data?.filter((item) => !['HIRED', 'REJECTED'].includes(item.status)).length, Icon: BriefcaseBusiness, tone: 'violet', to: '/app/recruitment' },
+    { label: t('requestsToReview'), value: leave.data?.filter((item) => item.status === 'PENDING').length, Icon: CalendarDays, tone: 'amber', to: '/app/leave' },
+    { label: t('activeOffboarding'), value: off.data?.filter((item) => item.status === 'IN_PROGRESS').length, Icon: UserRoundCheck, tone: 'green', to: '/app/offboarding' },
+  ].filter((item) => isHr || item.to === '/app/leave');
+
+  useEffect(() => {
+    const provider = searchParams.get('provider');
+    const status = searchParams.get('status');
+    if (!provider || !status) return;
+    const providerName =
+      provider === 'outlook' ? 'Outlook' : 'Gmail';
+    setProviderNotice(
+      status === 'connected'
+        ? `${providerName} connected successfully.`
+        : `${providerName} connection failed. Please try again.`,
+    );
+    const next = new URLSearchParams(searchParams);
+    next.delete('provider');
+    next.delete('status');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  return (
+    <>
+      <PageHeader
+        eyebrow={t('peopleOperationsEyebrow')}
+        title={`${t('welcome')}, ${user?.first_name || t('there')}`}
+        description={t('dashboardDescription')}
+        action={isHr && <Link className="button secondary" to="/app/employees">{t('viewDirectory')} <ArrowUpRight size={15} /></Link>}
+      />
+      {providerNotice && (
+        <div className={providerNotice.includes('failed') ? 'provider-notice error' : 'provider-notice success'}>
+          {providerNotice}
+        </div>
+      )}
+      {error ? (
+        <Problem error={error.error} onRetry={() => queries.forEach((query) => query.refetch())} />
+      ) : (
+        <>
+          {queries.some((query) => query.isLoading) ? (
+            <Loading />
+          ) : (
+            <div className="metric-grid" style={{ gridTemplateColumns: `repeat(${metric.length}, minmax(0,1fr))` }}>
+              {metric.map(({ label, value, Icon, tone, to }) => (
+                <Link className="metric-card" key={label} to={to}>
+                  <div className={`metric-icon ${tone}`}><Icon size={18} /></div>
+                  <span className="metric-caption">{label}<ArrowUpRight size={14} /></span>
+                  <strong>{value ?? '—'}</strong>
+                  <small>{t('acrossWorkspace')}</small>
+                </Link>
+              ))}
+            </div>
+          )}
+          <div className="dashboard-grid">
+            {isHr && (
+              <Panel>
+                <div className="panel-heading">
+                  <div><span className="eyebrow">{t('latestActivity')}</span><h2>{t('recentApplications')}</h2></div>
+                  <Link to="/app/recruitment" className="text-link">{t('viewAll')} <ArrowUpRight size={14} /></Link>
+                </div>
+                {(apps.data || []).length === 0 ? (
+                  <Empty title={t('noApplications')} description={t('applicationsWillAppear')} />
+                ) : (
+                  <div className="dashboard-application-grid">
+                    {(apps.data || []).slice(0, 5).map((application) => (
+                      <Link className="dashboard-application-row" key={application.id} to="/app/recruitment">
+                        <div>
+                          <span className="eyebrow">{t('application').toUpperCase()}</span>
+                          <b>{application.candidate_name}</b>
+                          <small>{application.candidate_email}</small>
+                        </div>
+                        <div>
+                          <span>{application.position_title || t('unassigned')}</span>
+                          <small>{new Date(application.applied_at).toLocaleDateString()}</small>
+                        </div>
+                        <StatusBadge value={application.status} />
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </Panel>
+            )}
+            <Panel className="quick-panel">
+              <span className="eyebrow">{t('needsYourAttention')}</span>
+              <h2>{t('leaveRequests')}</h2>
+              {(leave.data || []).filter((request) => request.status === 'PENDING').slice(0, 4).map((request) => (
+                <div className="attention-row" key={request.id}>
+                  <div className="attention-avatar">{request.employee_name.split(' ').map((part) => part[0]).join('')}</div>
+                  <div><b>{request.employee_name}</b><small>{request.leave_type_name} · {request.total_days} {t('days')}</small></div>
+                  <StatusBadge value={request.status} />
+                </div>
+              ))}
+              {!leave.data?.some((request) => request.status === 'PENDING') && (
+                <Empty title={t('allCaughtUp')} description={t('noLeaveWaiting')} />
+              )}
+              <Link to="/app/leave" className="button secondary full-button">{t('openLeaveDesk')}</Link>
+            </Panel>
+          </div>
+        </>
+      )}
+    </>
+  );
+}

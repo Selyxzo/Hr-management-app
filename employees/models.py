@@ -3,6 +3,8 @@ import uuid
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
 
@@ -94,3 +96,35 @@ class Employee(models.Model):
 
     def __str__(self):
         return f"{self.employee_number} - {self.first_name} {self.last_name}"
+
+
+class EmployeeCV(models.Model):
+    employee = models.ForeignKey(
+        Employee,
+        on_delete=models.CASCADE,
+        related_name="cv_files",
+    )
+    file = models.FileField(upload_to="employees/cvs/%Y/%m/")
+    original_filename = models.CharField(max_length=255)
+    mime_type = models.CharField(max_length=100, blank=True)
+    file_size = models.PositiveBigIntegerField(default=0)
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="uploaded_employee_cvs",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.original_filename} - {self.employee}"
+
+
+@receiver(post_delete, sender=EmployeeCV)
+def delete_employee_cv_file(instance, **_):
+    if instance.file:
+        instance.file.delete(save=False)

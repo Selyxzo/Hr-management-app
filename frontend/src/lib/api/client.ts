@@ -16,3 +16,29 @@ export async function request<T>(pathOrLink: string | Link, options: RequestInit
   return response.json() as Promise<T>;
 }
 export async function collection<T>(path: string): Promise<T[]> { const data = await request<Collection<T> | T[]>(path); return Array.isArray(data) ? data : (data.items || data.results || []); }
+
+export async function upload<T>(path: string, formData: FormData, retry = true): Promise<T> {
+  const url = `${base}${path.startsWith('/') ? '' : '/'}${path}`;
+  const token = useAuth.getState().access;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json, application/problem+json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: formData,
+  });
+  if (response.status === 401 && retry && await refreshAccess()) {
+    return upload<T>(path, formData, false);
+  }
+  if (!response.ok) {
+    let body: ApiProblem;
+    try {
+      body = await response.json();
+    } catch {
+      body = { title: response.statusText || 'Upload failed', status: response.status };
+    }
+    throw new ApiError(body);
+  }
+  return response.json() as Promise<T>;
+}

@@ -111,6 +111,8 @@ class HypermediaModelSerializer(StrictInputMixin, serializers.ModelSerializer):
             status = getattr(instance, "status", "")
             role = getattr(getattr(request, "user", None), "role", "")
             if status == "PENDING":
+                if role == "HR_MANAGER" and not instance.approvals.exists():
+                    links["edit"] = link(href, "PATCH")
                 if can_review_leave(request.user, role, instance.employee_id):
                     links["approve"] = link(href + "approve/", "POST")
                     links["reject"] = link(href + "reject/", "POST")
@@ -118,6 +120,14 @@ class HypermediaModelSerializer(StrictInputMixin, serializers.ModelSerializer):
                     links["cancel"] = link(href + "cancel/", "POST")
             elif status == "APPROVED" and role == "HR_MANAGER":
                 links["cancel"] = link(href + "cancel/", "POST")
+            if (
+                role == "HR_MANAGER"
+                and status in {"APPROVED", "REJECTED", "CANCELLED"}
+            ):
+                if instance.is_archived:
+                    links["restore"] = link(href + "restore/", "POST")
+                else:
+                    links["archive"] = link(href + "archive/", "POST")
             links["approval-history"] = link(href + "approvals/")
         elif model_name == "Application" and getattr(instance, "status", "") not in {"HIRED", "REJECTED"}:
             links["change-status"] = link(href + "status/", "POST")
@@ -132,10 +142,19 @@ class HypermediaModelSerializer(StrictInputMixin, serializers.ModelSerializer):
         elif model_name == "OffboardingProcess" and getattr(instance, "status", "") == "IN_PROGRESS":
             links["complete"] = link(href + "complete/", "POST")
             links["cancel"] = link(href + "cancel/", "POST")
+            if not instance.tasks.filter(status="COMPLETED").exists():
+                links["edit"] = link(href, "PATCH")
             links["employee"] = link(RESOURCE_PATHS["Employee"].format(id=instance.employee_id))
             links["tasks"] = link(href + "tasks/")
-        elif model_name == "OffboardingTask" and getattr(instance, "status", "") == "PENDING":
-            links["complete"] = link(f"/api/offboarding/tasks/{instance.pk}/complete/", "POST")
+        elif model_name == "OffboardingTask":
+            task_status = getattr(instance, "status", "")
+            if task_status == "PENDING":
+                links["complete"] = link(f"/api/offboarding/tasks/{instance.pk}/complete/", "POST")
+            elif (
+                task_status == "COMPLETED"
+                and instance.process.status == "IN_PROGRESS"
+            ):
+                links["reopen"] = link(f"/api/offboarding/tasks/{instance.pk}/reopen/", "POST")
             links["process"] = link(RESOURCE_PATHS["OffboardingProcess"].format(id=instance.process_id))
         elif model_name == "User":
             links["self-profile"] = link("/api/accounts/me/")
@@ -155,6 +174,11 @@ class HypermediaModelSerializer(StrictInputMixin, serializers.ModelSerializer):
             if instance.position_id:
                 links["position"] = link(RESOURCE_PATHS["JobPosition"].format(id=instance.position_id))
         elif model_name == "RecruitmentEmail":
+            if getattr(instance, "is_archived", False):
+                links["restore"] = link(href + "restore/", "POST")
+                links["delete"] = link(href + "delete/", "POST")
+            else:
+                links["archive"] = link(href + "archive/", "POST")
             if getattr(instance, "processing_status", "") in {
                 "PENDING", "NEEDS_REVIEW", "FAILED"
             }:
@@ -178,8 +202,6 @@ class HypermediaModelSerializer(StrictInputMixin, serializers.ModelSerializer):
         elif model_name == "OffboardingProcess":
             links["employee"] = link(RESOURCE_PATHS["Employee"].format(id=instance.employee_id))
             links["tasks"] = link(href + "tasks/")
-        elif model_name == "OffboardingTask":
-            links["process"] = link(RESOURCE_PATHS["OffboardingProcess"].format(id=instance.process_id))
         data["_links"] = links
         return data
 
@@ -247,7 +269,7 @@ def resource_collection(path):
         if not path.startswith(collection):
             continue
         remainder = path[len(collection):].strip("/").split("/")
-        if remainder and all(part in {"status", "approve", "reject", "cancel", "complete", "activate", "deactivate", "notes", "approvals", "tasks"} for part in remainder[1:]):
+        if remainder and all(part in {"status", "approve", "reject", "cancel", "archive", "restore", "complete", "activate", "deactivate", "notes", "approvals", "tasks"} for part in remainder[1:]):
             return collection, resource
     return None, None
 
@@ -317,6 +339,11 @@ def add_item_links(item, request, collection, resource):
                 links["cancel"] = link(href + "cancel/", "POST")
         elif state == "APPROVED" and role == "HR_MANAGER":
             links["cancel"] = link(href + "cancel/", "POST")
+        if role == "HR_MANAGER" and state in {"APPROVED", "REJECTED", "CANCELLED"}:
+            if item.get("is_archived"):
+                links["restore"] = link(href + "restore/", "POST")
+            else:
+                links["archive"] = link(href + "archive/", "POST")
         links["approval-history"] = link(href + "approvals/")
     if model == "OffboardingProcess" and item.get("status") == "IN_PROGRESS":
         links["complete"] = link(href + "complete/", "POST")

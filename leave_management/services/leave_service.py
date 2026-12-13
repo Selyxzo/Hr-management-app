@@ -7,8 +7,13 @@ from django.utils import timezone
 
 from accounts.models import User
 from employees.models import Employee
+from leave_management.services.annual_leave_service import (
+    ANNUAL_LEAVE_TYPE_NAME,
+    ensure_annual_leave_balance,
+)
 from leave_management.models import (
     LeaveApproval,
+    LeaveApprovalSettings,
     LeaveBalance,
     LeaveRequest,
     LeaveType,
@@ -22,7 +27,7 @@ class LeaveService(BaseLeaveService):
         LeaveRequest.Status.APPROVED,
     ]
 
-    def get_requests(self, user, filters=None):
+    def get_requests(self, user, filters=None, include_archived=False):
         queryset = LeaveRequest.objects.select_related(
             "employee",
             "employee__user",
@@ -30,9 +35,18 @@ class LeaveService(BaseLeaveService):
             "leave_type",
             "reviewed_by",
         ).prefetch_related("approvals")
+        filters = filters or {}
 
         if user.role == User.Role.HR_MANAGER:
-            pass
+            archived_value = filters.get("archived")
+            if include_archived:
+                pass
+            elif archived_value in {"true", "false"}:
+                queryset = queryset.filter(is_archived=archived_value == "true")
+            elif archived_value:
+                raise ValidationError({"archived": "Use true or false."})
+            else:
+                queryset = queryset.filter(is_archived=False)
         else:
             employee = Employee.objects.filter(user=user).first()
             if not employee:
@@ -44,8 +58,8 @@ class LeaveService(BaseLeaveService):
                     employee.direct_reports.values_list("pk", flat=True)
                 )
             queryset = queryset.filter(employee_id__in=visible_employee_ids)
+            queryset = queryset.filter(is_archived=False)
 
-        filters = filters or {}
         status_value = filters.get("status")
         if status_value:
             if status_value not in LeaveRequest.Status.values:
@@ -84,6 +98,18 @@ class LeaveService(BaseLeaveService):
                 end_date__year__gte=year,
             )
 
+        search = filters.get("search")
+        if search:
+            from django.db.models import Q
+
+            queryset = queryset.filter(
+                Q(employee__first_name__icontains=search)
+                | Q(employee__last_name__icontains=search)
+                | Q(employee__email__icontains=search)
+                | Q(leave_type__name__icontains=search)
+                | Q(reason__icontains=search)
+            )
+
         return queryset
 
     @staticmethod
@@ -103,7 +129,7 @@ class LeaveService(BaseLeaveService):
             raise ValidationError({field: "Invalid leave type ID."})
 
     def get_request(self, user, request_id):
-        return self.get_requests(user).get(pk=request_id)
+        return self.get_requests(user, include_archived=True).get(pk=request_id)
 
     @staticmethod
     def get_leave_types(user):
@@ -157,7 +183,14 @@ class LeaveService(BaseLeaveService):
                 weekdays += 1
         return weekdays
 
-    def validate_request(self, employee, leave_type, start_date, end_date):
+    def validate_request(
+        self,
+        employee,
+        leave_type,
+        start_date,
+        end_date,
+        exclude_request_id=None,
+    ):
         if employee.status != Employee.Status.ACTIVE:
             raise ValidationError({"employee": "This employee is not active."})
         if not leave_type.is_active:
@@ -176,12 +209,17 @@ class LeaveService(BaseLeaveService):
             start_date__lte=end_date,
             end_date__gte=start_date,
         )
+        if exclude_request_id:
+            overlapping = overlapping.exclude(pk=exclude_request_id)
         if overlapping.exists():
             raise ValidationError(
                 {"dates": "This request overlaps an existing pending or approved request."}
             )
 
         if leave_type.deducts_from_balance:
+            if leave_type.name.casefold() == ANNUAL_LEAVE_TYPE_NAME.casefold():
+                for year, _ in self._yearly_days(start_date, end_date):
+                    ensure_annual_leave_balance(employee, year, leave_type)
             self._validate_balance_availability(employee, leave_type, start_date, end_date)
         return total_days
 
@@ -241,7 +279,7 @@ class LeaveService(BaseLeaveService):
             start_date,
             end_date,
         )
-        return LeaveRequest.objects.create(
+        leave_request = LeaveRequest.objects.create(
             employee=employee,
             leave_type=leave_type,
             start_date=start_date,
@@ -250,6 +288,110 @@ class LeaveService(BaseLeaveService):
             reason=data.get("reason", ""),
             status=LeaveRequest.Status.PENDING,
         )
+        if self.should_auto_approve(leave_type, total_days):
+            leave_request = self.auto_approve_request(leave_request)
+        return leave_request
+
+    @transaction.atomic
+    def update_request(self, request_id, data):
+        employee, leave_request = self._lock_request_and_employee(request_id)
+        if leave_request.status != LeaveRequest.Status.PENDING:
+            raise ValidationError("Only pending requests can be edited.")
+        if leave_request.approvals.exists():
+            raise ValidationError("Requests with review history cannot be edited.")
+
+        leave_type = data.get("leave_type", leave_request.leave_type)
+        if not isinstance(leave_type, LeaveType):
+            try:
+                leave_type = LeaveType.objects.select_for_update().get(pk=leave_type)
+            except LeaveType.DoesNotExist:
+                raise ValidationError({"leave_type": "Leave type not found."})
+        start_date = data.get("start_date", leave_request.start_date)
+        end_date = data.get("end_date", leave_request.end_date)
+        total_days = self.validate_request(
+            employee,
+            leave_type,
+            start_date,
+            end_date,
+            exclude_request_id=leave_request.pk,
+        )
+
+        leave_request.leave_type = leave_type
+        leave_request.start_date = start_date
+        leave_request.end_date = end_date
+        leave_request.total_days = total_days
+        if "reason" in data:
+            leave_request.reason = data["reason"]
+        leave_request.save(
+            update_fields=[
+                "leave_type",
+                "start_date",
+                "end_date",
+                "total_days",
+                "reason",
+                "updated_at",
+            ]
+        )
+        return leave_request
+
+    @staticmethod
+    def should_auto_approve(leave_type, total_days):
+        if not leave_type.requires_approval:
+            return True
+        settings_row = LeaveApprovalSettings.get_solo()
+        if settings_row.mode == LeaveApprovalSettings.Mode.AUTOMATIC:
+            return True
+        if settings_row.mode == LeaveApprovalSettings.Mode.HYBRID:
+            return total_days <= settings_row.hybrid_max_days
+        return False
+
+    @transaction.atomic
+    def auto_approve_request(self, leave_request):
+        leave_request = LeaveRequest.objects.select_for_update().select_related(
+            "employee",
+            "leave_type",
+        ).get(pk=leave_request.pk)
+        if leave_request.status != LeaveRequest.Status.PENDING:
+            raise ValidationError("Only pending requests can be approved.")
+
+        balance_deducted = False
+        if leave_request.leave_type.deducts_from_balance:
+            for year, days in self._yearly_days(
+                leave_request.start_date,
+                leave_request.end_date,
+            ):
+                balance = LeaveBalance.objects.select_for_update().filter(
+                    employee=leave_request.employee,
+                    leave_type=leave_request.leave_type,
+                    year=year,
+                ).first()
+                if not balance or balance.available_days < days:
+                    raise ValidationError(
+                        {"balance": f"Insufficient leave balance for {year}."}
+                    )
+                balance.used_days += days
+                balance.save(update_fields=["used_days", "updated_at"])
+                balance_deducted = True
+
+        leave_request.status = LeaveRequest.Status.APPROVED
+        leave_request.balance_deducted = balance_deducted
+        leave_request.reviewed_at = timezone.now()
+        leave_request.save(
+            update_fields=[
+                "status",
+                "balance_deducted",
+                "reviewed_at",
+                "updated_at",
+            ]
+        )
+        LeaveApproval.objects.create(
+            leave_request=leave_request,
+            approver=None,
+            source=LeaveApproval.Source.SYSTEM,
+            decision=LeaveApproval.Decision.APPROVED,
+            comments="Automatically approved by the configured leave policy.",
+        )
+        return leave_request
 
     def _lock_request_and_employee(self, request_id):
         try:
@@ -391,6 +533,56 @@ class LeaveService(BaseLeaveService):
             decision=LeaveApproval.Decision.CANCELLED,
             comments=comments,
         )
+        return leave_request
+
+    @transaction.atomic
+    def archive_request(self, user, request_id):
+        if user.role != User.Role.HR_MANAGER:
+            raise PermissionDenied("Only HR managers can archive leave requests.")
+        leave_request = LeaveRequest.objects.select_for_update().get(pk=request_id)
+        if leave_request.status not in {
+            LeaveRequest.Status.APPROVED,
+            LeaveRequest.Status.REJECTED,
+            LeaveRequest.Status.CANCELLED,
+        }:
+            raise ValidationError("Only finalized leave requests can be archived.")
+        if not leave_request.is_archived:
+            leave_request.is_archived = True
+            leave_request.archived_at = timezone.now()
+            leave_request.archived_by = user
+            leave_request.save(
+                update_fields=[
+                    "is_archived",
+                    "archived_at",
+                    "archived_by",
+                    "updated_at",
+                ]
+            )
+        return leave_request
+
+    @transaction.atomic
+    def restore_request(self, user, request_id):
+        if user.role != User.Role.HR_MANAGER:
+            raise PermissionDenied("Only HR managers can restore leave requests.")
+        leave_request = LeaveRequest.objects.select_for_update().get(pk=request_id)
+        if leave_request.status not in {
+            LeaveRequest.Status.APPROVED,
+            LeaveRequest.Status.REJECTED,
+            LeaveRequest.Status.CANCELLED,
+        }:
+            raise ValidationError("Only finalized leave requests can be restored.")
+        if leave_request.is_archived:
+            leave_request.is_archived = False
+            leave_request.archived_at = None
+            leave_request.archived_by = None
+            leave_request.save(
+                update_fields=[
+                    "is_archived",
+                    "archived_at",
+                    "archived_by",
+                    "updated_at",
+                ]
+            )
         return leave_request
 
     def get_balances(self, user, filters=None):

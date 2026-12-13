@@ -2,6 +2,7 @@
 import json
 
 from django.conf import settings
+from django.utils import timezone
 from anthropic import Anthropic
 
 
@@ -40,6 +41,7 @@ class AIService:
             },
             "position_title": {"type": "string"},
             "summary": {"type": "string"},
+            "review_note": {"type": "string"},
             "skills": {
                 "type": "array",
                 "items": {"type": "string"},
@@ -98,13 +100,14 @@ class AIService:
             "leave": {
                 "type": "object",
                 "properties": {
+                    "employee_name": {"type": "string"},
                     "leave_type": {"type": "string"},
                     "start_date": {"type": "string"},
                     "end_date": {"type": "string"},
                     "reason": {"type": "string"},
                 },
                 "required": [
-                    "leave_type", "start_date",
+                    "employee_name", "leave_type", "start_date",
                     "end_date", "reason",
                 ],
                 "additionalProperties": False,
@@ -112,11 +115,15 @@ class AIService:
             "offboarding": {
                 "type": "object",
                 "properties": {
+                    "employee_name": {"type": "string"},
+                    "employee_email": {"type": "string"},
                     "notification_date": {"type": "string"},
                     "last_working_day": {"type": "string"},
                     "reason": {"type": "string"},
                 },
                 "required": [
+                    "employee_name",
+                    "employee_email",
                     "notification_date",
                     "last_working_day",
                     "reason",
@@ -126,7 +133,7 @@ class AIService:
         },
         "required": [
             "classification", "confidence", "candidate",
-            "position_title", "summary", "skills",
+            "position_title", "summary", "review_note", "skills",
             "experience", "education", "languages",
             "match_score", "match_explanation",
             "employee_email", "leave", "offboarding",
@@ -175,6 +182,20 @@ offboarding decisions.
 Never infer protected characteristics or invent
 missing information.
 
+Write review_note as a concise note for HR explaining any missing,
+ambiguous, conflicting, or unverified details that need human review.
+Write it in the same language as the message. Do not recommend approving
+or rejecting the request. Use an empty string when the message and
+provided reference data are clear.
+
+For leave requests, extract employee_email only when it is explicitly
+present. Extract the employee's exact full name into leave.employee_name
+only when stated. Use an empty string when either is missing; never guess.
+Return leave dates in YYYY-MM-DD format. If the message gives a date without
+a year, use the year from the current date below. If no leave type is stated
+and exactly one active leave type is listed, use that type; if several are
+active, leave the type empty and explain the ambiguity in review_note.
+
 Classify the email as APPLICATION, FOLLOW_UP,
 INTERVIEW, LEAVE_REQUEST, OFFBOARDING, OTHER,
 or UNKNOWN.
@@ -191,6 +212,9 @@ not a hiring decision.
 An APPLICATION may be valid even when none of the open positions fit.
 In that case, leave position_title empty and match_score null so HR can
 receive the application as unassigned.
+
+CURRENT DATE:
+{timezone.localdate().isoformat()}
 
 OPEN POSITIONS:
 {json.dumps(positions, ensure_ascii=False)}

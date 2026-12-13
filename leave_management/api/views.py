@@ -13,15 +13,24 @@ from employees.models import Employee
 from leave_management.api.permissions import IsManagerOrHRManager
 from leave_management.api.serializers import (
     LeaveApprovalReadSerializer,
+    LeaveApprovalSettingsSerializer,
     LeaveBalanceReadSerializer,
     LeaveBalanceWriteSerializer,
     LeaveRequestCreateSerializer,
+    LeaveRequestOnBehalfCreateSerializer,
+    LeaveRequestUpdateSerializer,
     LeaveRequestReadSerializer,
     LeaveReviewSerializer,
     LeaveTypeReadSerializer,
     LeaveTypeWriteSerializer,
 )
-from leave_management.models import LeaveApproval, LeaveBalance, LeaveRequest, LeaveType
+from leave_management.models import (
+    LeaveApproval,
+    LeaveApprovalSettings,
+    LeaveBalance,
+    LeaveRequest,
+    LeaveType,
+)
 from leave_management.services import LeaveService
 
 
@@ -113,6 +122,17 @@ class LeaveTypeDetailView(APIView):
             raise ValidationError({"name": "A leave type with this name already exists."})
         return Response(LeaveTypeReadSerializer(leave_type, context={"request": request}).data)
 
+    def delete(self, request, leave_type_id):
+        if request.user.role != User.Role.HR_MANAGER:
+            raise PermissionDenied("Only HR managers can manage leave types.")
+        leave_type = self.get_object(request, leave_type_id)
+        if leave_type.leave_requests.exists() or leave_type.balances.exists():
+            raise ValidationError({
+                "leave_type": "This leave type cannot be deleted because requests or balances use it."
+            })
+        leave_type.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class LeaveRequestListCreateView(PaginatedAPIView):
     permission_classes = [IsAuthenticated]
@@ -147,6 +167,26 @@ class LeaveRequestListCreateView(PaginatedAPIView):
         )
 
 
+class LeaveRequestOnBehalfCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if request.user.role != User.Role.HR_MANAGER:
+            raise PermissionDenied("Only HR managers can create requests for employees.")
+        serializer = LeaveRequestOnBehalfCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        employee = values.pop("employee")
+        try:
+            leave_request = leave_service.create_request_for_employee(employee, values)
+        except DjangoValidationError as exc:
+            handle_service_error(exc)
+        return Response(
+            LeaveRequestReadSerializer(leave_request, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
 class LeaveRequestDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -156,6 +196,52 @@ class LeaveRequestDetailView(APIView):
         except LeaveRequest.DoesNotExist:
             raise NotFound("Leave request not found.")
         return Response(LeaveRequestReadSerializer(leave_request, context={"request": request}).data)
+
+    def patch(self, request, request_id):
+        if request.user.role != User.Role.HR_MANAGER:
+            raise PermissionDenied("Only HR managers can edit leave requests.")
+        try:
+            leave_request = leave_service.get_request(request.user, request_id)
+        except LeaveRequest.DoesNotExist:
+            raise NotFound("Leave request not found.")
+        if leave_request.status != LeaveRequest.Status.PENDING:
+            raise ValidationError({"leave_request": "Only pending requests can be edited."})
+        if leave_request.approvals.exists():
+            raise ValidationError({
+                "leave_request": "Requests with review history cannot be edited."
+            })
+        serializer = LeaveRequestUpdateSerializer(
+            leave_request,
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        try:
+            leave_request = leave_service.update_request(
+                request_id,
+                serializer.validated_data,
+            )
+        except DjangoValidationError as exc:
+            handle_service_error(exc)
+        return Response(
+            LeaveRequestReadSerializer(
+                leave_request,
+                context={"request": request},
+            ).data
+        )
+
+    def delete(self, request, request_id):
+        leave_request = leave_service.get_request(request.user, request_id)
+        if leave_request.status != LeaveRequest.Status.PENDING:
+            raise ValidationError({
+                "leave_request": "Only pending leave requests can be deleted."
+            })
+        if leave_request.approvals.exists():
+            raise ValidationError({
+                "leave_request": "Leave requests with review history cannot be deleted."
+            })
+        leave_request.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class LeaveRequestActionView(APIView):
@@ -182,6 +268,16 @@ class LeaveRequestActionView(APIView):
                     request.user,
                     request_id,
                     comments,
+                )
+            elif self.action == "archive":
+                leave_request = leave_service.archive_request(
+                    request.user,
+                    request_id,
+                )
+            elif self.action == "restore":
+                leave_request = leave_service.restore_request(
+                    request.user,
+                    request_id,
                 )
             else:
                 leave_request = leave_service.cancel_request(
@@ -242,6 +338,54 @@ class LeaveApprovalListView(PaginatedAPIView):
                 handle_service_error(exc)
             approvals = approvals.filter(leave_request_id=request_id)
         return self.paginated_response(request, approvals, LeaveApprovalReadSerializer)
+
+
+class LeaveApprovalSettingsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        settings_row = LeaveApprovalSettings.get_solo()
+        return Response(
+            LeaveApprovalSettingsSerializer(settings_row).data
+        )
+
+    def patch(self, request):
+        if request.user.role != User.Role.HR_MANAGER:
+            raise PermissionDenied("Only HR managers can change leave approval settings.")
+        settings_row = LeaveApprovalSettings.get_solo()
+        serializer = LeaveApprovalSettingsSerializer(
+            settings_row,
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        settings_row.mode = serializer.validated_data.get(
+            "mode",
+            settings_row.mode,
+        )
+        settings_row.hybrid_max_days = serializer.validated_data.get(
+            "hybrid_max_days",
+            settings_row.hybrid_max_days,
+        )
+        settings_row.recruitment_mode = serializer.validated_data.get(
+            "recruitment_mode",
+            settings_row.recruitment_mode,
+        )
+        settings_row.recruitment_auto_min_confidence = serializer.validated_data.get(
+            "recruitment_auto_min_confidence",
+            settings_row.recruitment_auto_min_confidence,
+        )
+        settings_row.offboarding_mode = serializer.validated_data.get(
+            "offboarding_mode",
+            settings_row.offboarding_mode,
+        )
+        settings_row.offboarding_auto_min_confidence = serializer.validated_data.get(
+            "offboarding_auto_min_confidence",
+            settings_row.offboarding_auto_min_confidence,
+        )
+        settings_row.updated_by = request.user
+        settings_row.save()
+        return Response(LeaveApprovalSettingsSerializer(settings_row).data)
 
 
 class LeaveBalanceListCreateView(PaginatedAPIView):

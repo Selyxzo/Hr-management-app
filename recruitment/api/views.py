@@ -5,21 +5,28 @@ from django.http import Http404
 
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.db import transaction
+from django.utils import timezone
 
 import logging
+import uuid
 
 logger = logging.getLogger(__name__)
+
+from django.core.files.base import ContentFile
 
 from recruitment.models import (
     JobPosition,
     Candidate,
     Application,
     ApplicationActivity,
+    DeletedGmailMessage,
     RecruitmentEmail,
+    EmailAttachment,
     CandidateNote,
 )
 
@@ -35,6 +42,8 @@ from recruitment.api.serializers import (
     ApplicationPositionSerializer,
     ApplicationStatusSerializer,
     RecruitmentEmailSerializer,
+    EmailAttachmentSerializer,
+    ManualRecruitmentInputSerializer,
     EmailManualReviewSerializer,
     CandidateNoteSerializer,
     CandidateNoteCreateSerializer,
@@ -42,6 +51,12 @@ from recruitment.api.serializers import (
 
 
 recruitment_service = RecruitmentService()
+
+
+class RecruitmentPagination(PageNumberPagination):
+    page_size = 12
+    page_size_query_param = "page_size"
+    max_page_size = 100
 
 
 def handle_service_error(error):
@@ -71,11 +86,14 @@ class JobPositionListCreateView(RecruitmentBaseView):
 
     def get(self, request):
         positions = recruitment_service.get_positions(
-            status=request.query_params.get("status")
+            status=request.query_params.get("status"),
+            search=request.query_params.get("search"),
         )
 
-        serializer = JobPositionSerializer(positions, many=True, context={"request": request})
-        return Response(serializer.data)
+        paginator = RecruitmentPagination()
+        page = paginator.paginate_queryset(positions, request, view=self)
+        serializer = JobPositionSerializer(page, many=True, context={"request": request})
+        return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):
         serializer = JobPositionSerializer(data=request.data)
@@ -123,6 +141,15 @@ class JobPositionDetailView(RecruitmentBaseView):
 
         return Response(JobPositionSerializer(position, context={"request": request}).data)
 
+    def delete(self, request, position_id):
+        position = self.get_object(position_id)
+        if position.applications.exists():
+            raise ValidationError({
+                "position": "This position cannot be deleted because applications are linked to it."
+            })
+        position.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 # --------------------------------------------------
 # CANDIDATES
@@ -132,11 +159,14 @@ class CandidateListCreateView(RecruitmentBaseView):
 
     def get(self, request):
         candidates = recruitment_service.get_candidates(
-            search=request.query_params.get("search")
+            search=request.query_params.get("search"),
+            source=request.query_params.get("source"),
         )
 
-        serializer = CandidateSerializer(candidates, many=True, context={"request": request})
-        return Response(serializer.data)
+        paginator = RecruitmentPagination()
+        page = paginator.paginate_queryset(candidates, request, view=self)
+        serializer = CandidateSerializer(page, many=True, context={"request": request})
+        return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):
         serializer = CandidateSerializer(data=request.data)
@@ -170,8 +200,8 @@ class CandidateDetailView(RecruitmentBaseView):
             many=True,
             context={"request": request},
         ).data
-        data["emails"] = RecruitmentEmailSerializer(
-            candidate.emails.all(),
+        data["cv_attachments"] = EmailAttachmentSerializer(
+            recruitment_service.get_cv_attachments(candidate_id=candidate.pk),
             many=True,
             context={"request": request},
         ).data
@@ -199,6 +229,17 @@ class CandidateDetailView(RecruitmentBaseView):
         )
 
         return Response(CandidateSerializer(candidate, context={"request": request}).data)
+
+    def delete(self, request, candidate_id):
+        candidate = self.get_object(candidate_id)
+        if candidate.applications.filter(
+            status=Application.Status.HIRED
+        ).exists():
+            raise ValidationError({
+                "candidate": "This candidate cannot be deleted because a hired application is linked to an employee record."
+            })
+        candidate.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class CandidateNoteListCreateView(RecruitmentBaseView):
@@ -256,13 +297,14 @@ class ApplicationListCreateView(RecruitmentBaseView):
             search=request.query_params.get("search")
         )
 
+        paginator = RecruitmentPagination()
+        page = paginator.paginate_queryset(applications, request, view=self)
         serializer = ApplicationListSerializer(
-            applications,
+            page,
             many=True,
             context={"request": request},
         )
-
-        return Response(serializer.data)
+        return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):
         serializer = ApplicationCreateSerializer(data=request.data)
@@ -296,6 +338,15 @@ class ApplicationDetailView(RecruitmentBaseView):
             ApplicationDetailSerializer(application, context={"request": request}).data
         )
 
+    def delete(self, request, application_id):
+        application = self.get_object(application_id)
+        if application.status == Application.Status.HIRED or application.hired_employee_id:
+            raise ValidationError({
+                "application": "Hired applications cannot be deleted because employee records remain linked."
+            })
+        application.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class ApplicationStatusView(RecruitmentBaseView):
 
@@ -304,12 +355,26 @@ class ApplicationStatusView(RecruitmentBaseView):
         serializer.is_valid(raise_exception=True)
 
         try:
+            hire_fields = {
+                "position_id",
+                "position_title",
+                "department",
+                "employment_type",
+                "hire_date",
+                "salary",
+            }
+            hire_data = {
+                key: serializer.validated_data[key]
+                for key in hire_fields
+                if key in serializer.validated_data
+            }
             application = self.execute(
                 recruitment_service.change_application_status,
                 application_id,
                 serializer.validated_data["status"],
                 request.user,
-                serializer.validated_data.get("description", "")
+                serializer.validated_data.get("description", ""),
+                hire_data,
             )
         except Application.DoesNotExist:
             raise Http404
@@ -342,16 +407,148 @@ class ApplicationPositionView(RecruitmentBaseView):
 # EMAIL INBOX
 # --------------------------------------------------
 
+class RecruitmentEmailPagination(PageNumberPagination):
+    page_size = 12
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+
+class RecruitmentEmailManualImportView(RecruitmentBaseView):
+    def post(self, request):
+        uploaded_file = request.FILES.get("file")
+        data = {
+            "subject": request.data.get("subject", ""),
+            "sender": request.data.get("sender", "manual-upload@manual.invalid"),
+            "recipient": request.data.get("recipient", "hr@workspace.local"),
+            "body": request.data.get("body", ""),
+            "classification_hint": request.data.get(
+                "classification_hint",
+                "UNKNOWN",
+            ),
+            "force_hr_review": request.data.get("force_hr_review", False),
+        }
+        if request.data.get("employee_id") not in (None, ""):
+            data["employee_id"] = request.data["employee_id"]
+        if uploaded_file:
+            extension = uploaded_file.name.rsplit(".", 1)[-1].lower()
+            if extension not in {"pdf", "docx", "txt"}:
+                raise ValidationError({
+                    "file": "Supported formats are PDF, DOCX, and TXT."
+                })
+        if not data["body"].strip() and not uploaded_file:
+            raise ValidationError({
+                "body": "Provide text content or upload a PDF, DOCX, or TXT file."
+            })
+
+        serializer = ManualRecruitmentInputSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+
+        reference = f"MANUAL-{uuid.uuid4().hex}"
+        email = RecruitmentEmail.objects.create(
+            gmail_message_id=reference,
+            gmail_thread_id=reference,
+            source_provider="MANUAL",
+            source_reference=reference,
+            sender=values["sender"],
+            recipient=values["recipient"],
+            subject=values["subject"],
+            body=values["body"],
+            received_at=timezone.now(),
+            classification=(
+                values["classification_hint"]
+                if values["classification_hint"] != "UNKNOWN"
+                else RecruitmentEmail.Classification.UNKNOWN
+            ),
+            processing_status=RecruitmentEmail.ProcessingStatus.PENDING,
+            raw_metadata={
+                "source": "manual_upload",
+                "classification_hint": values["classification_hint"],
+                "submitted_by": request.user.email,
+                "force_hr_review": values["force_hr_review"],
+                **(
+                    {"employee_id": values["employee_id"].pk}
+                    if values.get("employee_id")
+                    else {}
+                ),
+            },
+        )
+
+        if uploaded_file:
+            extension = uploaded_file.name.rsplit(".", 1)[-1].lower()
+            attachment_type = EmailAttachment.AttachmentType.CV
+            attachment = EmailAttachment(
+                email=email,
+                original_filename=uploaded_file.name,
+                mime_type=getattr(uploaded_file, "content_type", "") or "",
+                file_size=uploaded_file.size,
+                attachment_type=attachment_type,
+            )
+            attachment.file.save(
+                uploaded_file.name,
+                ContentFile(uploaded_file.read()),
+                save=True,
+            )
+
+        from ai_processing.tasks import process_recruitment_email
+
+        task = process_recruitment_email.delay(str(email.pk))
+        return Response(
+            {
+                "detail": "Upload queued for processing.",
+                "email_id": str(email.pk),
+                "task_id": task.id,
+            },
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+
 class RecruitmentEmailListView(RecruitmentBaseView):
 
     def get(self, request):
+        archived_value = request.query_params.get("archived")
+        archived = None
+        if archived_value == "true":
+            archived = True
+        elif archived_value == "false":
+            archived = False
         emails = recruitment_service.get_emails(
             application_id=request.query_params.get("application"),
-            processing_status=request.query_params.get("processing_status")
+            candidate_id=request.query_params.get("candidate"),
+            employee_id=request.query_params.get("employee"),
+            processing_status=request.query_params.get("processing_status"),
+            archived=archived,
+            classification=request.query_params.get("classification"),
+            workflow_type=request.query_params.get("workflow_type"),
+            workflow_record_id=request.query_params.get("workflow_record_id"),
+            search=request.query_params.get("search"),
         )
 
-        serializer = RecruitmentEmailSerializer(emails, many=True, context={"request": request})
-        return Response(serializer.data)
+        paginator = RecruitmentEmailPagination()
+        page = paginator.paginate_queryset(emails, request, view=self)
+        serializer = RecruitmentEmailSerializer(
+            page,
+            many=True,
+            context={"request": request},
+        )
+        response = paginator.get_paginated_response(serializer.data)
+        count_queryset = RecruitmentEmail.objects.all()
+        if archived is not None:
+            count_queryset = count_queryset.filter(is_archived=archived)
+        response.data["counts"] = {
+            "ALL": count_queryset.count(),
+            "NEEDS_REVIEW": count_queryset.filter(
+                processing_status=RecruitmentEmail.ProcessingStatus.NEEDS_REVIEW
+            ).count(),
+            "FAILED": count_queryset.filter(
+                processing_status=RecruitmentEmail.ProcessingStatus.FAILED
+            ).count(),
+            "PROCESSED": count_queryset.filter(
+                processing_status=RecruitmentEmail.ProcessingStatus.PROCESSED
+            ).count(),
+            "ARCHIVED": RecruitmentEmail.objects.filter(is_archived=True).count(),
+        }
+        return response
 
 
 class RecruitmentEmailDetailView(RecruitmentBaseView):
@@ -361,6 +558,111 @@ class RecruitmentEmailDetailView(RecruitmentBaseView):
         except RecruitmentEmail.DoesNotExist:
             raise Http404
         return Response(RecruitmentEmailSerializer(email, context={"request": request}).data)
+
+
+class RecruitmentEmailActionView(RecruitmentBaseView):
+    action = None
+
+    def post(self, request, email_id):
+        try:
+            email = RecruitmentEmail.objects.select_for_update().get(pk=email_id)
+        except RecruitmentEmail.DoesNotExist:
+            raise Http404
+
+        if self.action == "archive":
+            email.is_archived = True
+            email.archived_at = timezone.now()
+            email.archived_by = request.user
+            email.save(update_fields=["is_archived", "archived_at", "archived_by"])
+        elif self.action == "restore":
+            email.is_archived = False
+            email.archived_at = None
+            email.archived_by = None
+            email.save(update_fields=["is_archived", "archived_at", "archived_by"])
+        elif self.action == "delete":
+            if not email.is_archived:
+                raise ValidationError({
+                    "is_archived": "Archive the email before permanent deletion."
+                })
+            if email.candidate_id or email.application_id or email.workflow_record_id:
+                raise ValidationError({
+                    "email": "Emails linked to candidates or workflow records cannot be permanently deleted."
+                })
+            DeletedGmailMessage.objects.update_or_create(
+                gmail_message_id=email.gmail_message_id,
+                defaults={"deleted_by": request.user},
+            )
+            email.delete()
+            return Response({"detail": "Email permanently deleted."}, status=status.HTTP_200_OK)
+
+        return Response(
+            RecruitmentEmailSerializer(email, context={"request": request}).data
+        )
+
+
+class RecruitmentEmailBulkActionView(RecruitmentBaseView):
+    action = None
+
+    def post(self, request):
+        ids = request.data.get("ids")
+        if not isinstance(ids, list) or not ids:
+            raise ValidationError({"ids": "Provide at least one email ID."})
+        if len(ids) > 100:
+            raise ValidationError({"ids": "A maximum of 100 emails can be processed at once."})
+
+        emails = RecruitmentEmail.objects.select_for_update().filter(pk__in=ids)
+        found = list(emails)
+        if len(found) != len(set(str(value) for value in ids)):
+            raise ValidationError({"ids": "One or more email IDs could not be found."})
+
+        if self.action == "archive":
+            now = timezone.now()
+            for email in found:
+                email.is_archived = True
+                email.archived_at = now
+                email.archived_by = request.user
+            RecruitmentEmail.objects.bulk_update(
+                found,
+                ["is_archived", "archived_at", "archived_by"],
+            )
+        elif self.action == "restore":
+            for email in found:
+                email.is_archived = False
+                email.archived_at = None
+                email.archived_by = None
+            RecruitmentEmail.objects.bulk_update(
+                found,
+                ["is_archived", "archived_at", "archived_by"],
+            )
+        elif self.action == "delete":
+            blocked = [
+                str(email.pk)
+                for email in found
+                if not email.is_archived
+                or email.candidate_id
+                or email.application_id
+                or email.workflow_record_id
+            ]
+            if blocked:
+                raise ValidationError({
+                    "ids": "Only archived emails with no linked workflow can be permanently deleted."
+                })
+            DeletedGmailMessage.objects.bulk_create(
+                [
+                    DeletedGmailMessage(
+                        gmail_message_id=email.gmail_message_id,
+                        deleted_by=request.user,
+                    )
+                    for email in found
+                ],
+                ignore_conflicts=True,
+            )
+            emails.delete()
+
+        return Response({
+            "detail": f"{len(found)} email(s) processed.",
+            "count": len(found),
+        })
 
 
 class RecruitmentEmailProcessView(RecruitmentBaseView):

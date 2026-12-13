@@ -1,428 +1,541 @@
-# HeiMa HR Management System
+# HR Workspace
 
-A Django REST Framework backend for HR operations, including employee and
-recruitment APIs. The recruitment email pipeline connects a Gmail mailbox,
-queues message processing with Celery, and uses Gemini to classify emails and
-extract candidate information.
+A full-stack human resources operations platform for managing employee records, recruitment, leave requests, offboarding, mail intake, and approval workflows.
 
-> **Scope:** this repository contains the Django API and a React/Vite frontend.
-> Both are configured for local development and are not production-ready.
+The application uses Django REST Framework and PostgreSQL on the backend, React and TanStack Query on the frontend, Celery and Redis for background processing, and Django Channels for live updates.
 
-## Architecture
+---
+
+## Features
+
+### Employee management
+
+- Create and edit employee records
+- Maintain department, position, employment type, manager, hire date, and status
+- Reactivate inactive employees
+- Open employee details in a management drawer
+- Attach and view employee CV files directly from the employee profile
+- View current-year leave balances and skills extracted from the linked hired candidate
+- Create leave requests or start offboarding directly from an employee profile
+- Submit AI-assisted leave or offboarding text from the profile to the inbox for HR review
+- Paginated employee directory
+- Manage offboarding processes for employees
+
+### Account profile
+
+- View and update your own name and sign-in email
+- Change your password after verifying the current password
+- Keep account roles restricted to HR administration
+
+### Recruitment
+
+- Manage job positions, candidates, and applications
+- Assign candidates to open positions
+- Update application stages
+- Approve a candidate as hired
+- Create or reuse the employee record and job position during hire approval
+- Edit and delete unprotected candidates, applications, and positions
+- Paginated recruitment collections
+
+### Leave management
+
+- Submit leave requests
+- Allocate 20 annual leave working days per calendar year to active employees
+- Prorate annual leave for new hires based on their hire date
+- Track allocated, used, and available annual leave days
+- Expire unused annual leave at calendar year end without carryover
+- Calculate weekday-based request duration
+- Validate overlapping dates and available balances
+- Approve or reject requests
+- Deduct leave balances on approval
+- Restore balances when approved leave is cancelled
+- Archive finalized leave requests without changing their status, approval history, or balance
+- Restore archived requests from the HR archived-requests filter
+- Configure manual, hybrid, or automatic leave approval policies
+
+### Offboarding
+
+- Start an offboarding process for an active employee
+- Generate a default checklist automatically
+- Track notice date, last working day, and task progress
+- Complete individual tasks
+- Complete or cancel an offboarding process
+- Synchronize employee status when offboarding is completed
+- Paginated offboarding records
+
+### Inbox and request intake
+
+- Import Gmail messages
+- Import Microsoft Outlook messages when Microsoft credentials are configured
+- Paste text requests manually
+- Match manual leave and offboarding text against active employee records using registered email or exact full name; ambiguous matches require review
+- Extract leave details from manually submitted requests
+- Upload PDF, DOCX, and TXT files manually
+- Select a workflow hint or allow automatic classification
+- Run AI extraction in the background
+- Review low-confidence or ambiguous requests manually
+- Require HR confirmation for AI-assisted requests submitted from employee profiles
+- Filter inbox messages by processing status and classification, or search sender, subject, and message content
+- Archive, restore, or permanently delete inbox records
+- Select and perform bulk archive, restore, or delete operations
+- Prevent permanently deleted emails from returning during Gmail synchronization
+
+### Live updates
+
+- WebSocket connection for live application changes
+- Automatic React Query invalidation for affected sections
+- Automatic reconnect with backoff
+- Connection status indicator in the sidebar
+
+---
+
+## Real-world fit and limitations
+
+This application is best suited to a **small HR team in a single organization** coordinating employee records, recruitment, leave, offboarding, and shared mail intake. It is a workflow-focused HR tool, not a complete HRIS: payroll, benefits administration, time tracking, and jurisdiction-specific employment rules are outside its current scope.
+
+- **Recruitment:** Email or manual intake can create candidate and application records. HR still confirms a hire; that action creates or reuses the employee record and closes the position. Hiring does not provision a user account or onboarding checklist.
+- **Leave:** Annual entitlement is 20 weekdays per calendar year, prorated for new hires. Duration counts weekdays, not local public holidays, and the policy does not adjust for part-time schedules or country-specific rules. The daily balance task requires Celery Beat to be running.
+- **Offboarding:** The process and checklist track HR work, and completion updates the employee status. The app does not revoke login, email, or other system access.
+- **Accounts and access:** Employee records may be linked to user accounts, but creating an employee does not create an account. Manager visibility is limited to direct reports. User provisioning and linking are separate administrative work.
+- **Email modes:** Recruitment and offboarding offer Manual or Automatic processing. Automatic processing creates records only when confidence and validation checks pass; otherwise the item waits for HR review.
+- **Integrations and AI:** Gmail synchronization is scheduled through Celery Beat; Outlook synchronization is initiated manually. Message and attachment text, including CV content, may be sent to Anthropic for extraction. Confirm your organization’s privacy, retention, and provider requirements before processing real applicant or employee data.
+- **Deployment:** The supplied Docker Compose and settings are for local development, not production. Defaults include debug/development settings and credentials, and the Compose file exposes service ports. Before using real records, configure production secrets and secure settings, HTTPS, restricted network access, backups with restore testing, monitoring, and an appropriate access, retention, and compliance review.
+
+---
+
+## Technology stack
+
+### Backend
+
+- Python
+- Django 6
+- Django REST Framework
+- Django Channels
+- Daphne ASGI server
+- Celery
+- PostgreSQL
+- Redis
+- JWT authentication
+- Anthropic AI processing
+- Google Gmail API
+- Microsoft Graph integration
+
+### Frontend
+
+- React
+- TypeScript
+- Vite
+- React Router
+- TanStack Query
+- Zustand
+- i18next
+- Lucide icons
+
+---
+
+## Automated workflows
+
+The following operations can complete without manual HR action according to the configured approval policies.
+
+### Leave requests
+
+- Calculate request duration
+- Check active employee status
+- Detect date overlaps
+- Validate leave balances
+- Send requests to manual, hybrid, or automatic approval
+- Auto-approve valid requests in Automatic mode
+- Auto-approve requests within the configured day limit in Hybrid mode
+- Deduct leave balances after approval
+- Restore balances after cancellation
+
+### Recruitment
+
+- Extract candidate information from emails and CV attachments
+- Match applications to open positions
+- Create candidate and application records when the configured email mode and validation checks allow it
+- Assign AI summary and match score information
+- Send low-confidence or ambiguous applications to HR review
+
+### Offboarding
+
+- Classify resignation emails
+- Resolve an employee by email, name, or message content
+- Create an offboarding process when the configured email mode and validation checks allow it
+- Create the default offboarding checklist
+- Send low-confidence or unresolved offboarding emails to review
+
+### Email and file intake
+
+- Synchronize Gmail every five minutes when Celery Beat is running
+- Synchronize Outlook manually when credentials are configured
+- Deduplicate imported messages
+- Extract text from PDF, DOCX, and TXT attachments
+- Queue AI processing through Celery
+- Create workflow records for valid extracted requests
+
+### Administration
+
+- Paginate collections
+- Refresh live data through WebSockets
+- Archive and restore inbox records
+- Enforce delete safeguards for linked records
+- Skip permanently deleted Gmail messages on future synchronization
+
+---
+
+## Workflows requiring human intervention
+
+### Leave
+
+- Approve or reject pending requests
+- Add decision comments
+- Override or change policy mode
+- Cancel approved leave
+
+### Recruitment
+
+- Review low-confidence applications
+- Confirm candidate and position details
+- Assign or change an application position
+- Move an application through interview stages
+- Reject candidates
+- Confirm hire details and approve employee creation
+
+### Offboarding
+
+- Review uncertain resignation requests
+- Confirm the employee and last working day
+- Complete checklist tasks
+- Complete or cancel the full process
+
+### Employee records
+
+- Edit personal and employment information
+- Change department or position
+- Reactivate or deactivate employees
+- Start or complete offboarding through the Offboarding section
+
+### Inbox and integrations
+
+- Authorize Gmail or Microsoft 365
+- Review needs-review or failed messages
+- Retry processing
+- Resolve manual text and file submissions
+- Confirm irreversible deletion of unlinked records
+
+---
+
+## Potential future automations
+
+- Create login accounts and onboarding checklists after approved hiring
+- Automatically assign managers
+- Deactivate access and linked accounts on offboarding completion
+- Reactivate accounts only through an explicit cancellation or rehire workflow
+- Pending leave review reminders
+- Leave-start and leave-end reminders
+- Balance-expiry notifications
+- Interview scheduling and reminders
+- Candidate follow-up sequences
+- Automatic stale-application notifications
+- Department-based offboarding task assignment
+- Scheduled account-access removal
+- Email duplicate detection across providers
+- Configurable inbox retention and archive rules
+- Additional providers such as IMAP and custom mail connectors
+
+---
+
+## Approval policies
+
+Leave, recruitment, and offboarding policies are configured independently in Settings.
+
+Hybrid approval applies only to leave. Existing recruitment or offboarding settings saved as `HYBRID` are migrated to `AUTOMATIC`, preserving their current behavior.
+
+### Manual review
+
+Leave requests remain pending for HR approval. Email-derived recruitment and offboarding items are routed for review before the workflow is created.
+
+### Hybrid
+
+- Leave: auto-approval is limited to the configured number of weekdays.
+
+### Automatic
+
+Valid leave requests can be auto-approved after policy checks. Recruitment and offboarding emails can create workflow records only when confidence, employee matching, and validation checks pass. Automatic mode does not hire a candidate or complete an offboarding process.
+
+AI scoring is advisory; HR remains responsible for confirming hires, completing offboarding checklists, and other sensitive or irreversible decisions.
+
+---
+
+## Project structure
 
 ```text
-HR client
-   │ REST API (JWT)
-   ▼
-Django / DRF ───── PostgreSQL
-   │
-   ├── Gmail OAuth + Gmail API (read-only)
-   │       └── imports emails and supported attachments
-   │
-   └── Redis broker ◄──── Celery Beat (polls every 5 minutes)
-              │
-              └────────── Celery worker
-                              ├── extracts PDF, DOCX, and TXT text
-                              ├── calls Gemini for structured analysis
-                              └── saves results through recruitment models
+hr_app/
+├── accounts/                 User and authentication models
+├── ai_processing/            Email and CV AI processing
+├── common/                   Shared API, WebSocket, and middleware code
+├── config/                   Django and ASGI configuration
+├── employees/                Employee directory and status workflows
+├── frontend/                 React application
+├── integrations/             Gmail, Outlook, and synchronization code
+├── leave_management/         Leave types, requests, balances, approvals
+├── offboarding/              Offboarding processes and checklists
+├── recruitment/              Positions, candidates, applications, inbox
+├── compose.yaml              Docker Compose services
+├── requirements.txt          Python dependencies
+└── README.md
 ```
 
-## Frontend
-
-The React application lives in `frontend/`. It uses React Router, TanStack
-Query, Zustand, and English/Romanian translations. Its HR workspace includes
-the employee directory, recruitment pipeline and email review, leave requests,
-offboarding checklists, and Gmail integration settings. Email retry and workflow
-actions follow API hypermedia links; Gmail can be disconnected and replaced
-without deleting previously imported recruiting records.
-
-Start the backend using Docker Compose, then run the frontend in a separate
-terminal:
-
-```bash
-cd frontend
-cp .env.example .env.local
-npm install
-npm run dev
-```
-
-The frontend is served at `http://localhost:5173`; configure
-`VITE_API_BASE_URL` in `frontend/.env.local` if the API uses another address.
-See `frontend/src/features/` for the feature-based component structure.
-
-### Services
-
-| Service | Purpose |
-| --- | --- |
-| `web` | Django development server, REST API, and automatic migrations at startup |
-| `db` | PostgreSQL 17 database, persisted in the `postgres_data` Docker volume |
-| `redis` | Celery broker and result backend |
-| `celery` | Asynchronous Gmail synchronization and recruitment email processing |
-| `celery-beat` | Enqueues Gmail synchronization every five minutes |
-
-### Django apps
-
-- `accounts`: email-based user accounts, roles, and JWT authentication.
-- `employees`: employee management API.
-- `recruitment`: job positions, candidates, applications, activity, attachments,
-  and recruitment email records.
-- `integrations`: Gmail OAuth, encrypted credential storage, and synchronization.
-- `ai_processing`: CV text extraction and Gemini processing tasks.
-- `leave_management`: leave types, requests, approval history, balances, and
-  role-scoped leave APIs.
-- `offboarding`: resignation processes, generated checklist tasks, and HR APIs.
-
-Recruitment records remain in the existing recruitment models. The Gmail and
-AI apps do not create duplicate candidate, email, or application records.
+---
 
 ## Requirements
 
-- Docker Desktop with Docker Compose, or Python 3.13 and the dependencies in
-  `requirements.txt` for local development.
-- A Google Cloud project with the Gmail API enabled and an OAuth **Web
-  application** client.
-- A Gemini API key.
-- An active HR-manager account to use protected API endpoints.
+- Docker Desktop or Docker Engine
+- Docker Compose
+- Node.js for local frontend development
+- Python 3.13 or newer for local backend development
+- PostgreSQL and Redis when running without Docker
+- An Anthropic API key for AI processing
+- Optional Gmail OAuth credentials
+- Optional Microsoft OAuth credentials
 
-## Configuration
+---
 
-Create a `.env` file at the project root. Do not commit it; `.env` is listed in
-`.gitignore`.
+## Environment configuration
 
-The project expects these variables:
+Copy the example environment file:
 
-| Variable | Purpose |
-| --- | --- |
-| `SECRET_KEY` | Django signing key; set a unique, private value |
-| `DEBUG` | Django debug mode; use `True` only for local development |
-| `DB_NAME` | PostgreSQL database name |
-| `DB_USER` | PostgreSQL username |
-| `DB_PASSWORD` | PostgreSQL password |
-| `DB_HOST` | Database host; Compose overrides this to `db` |
-| `DB_PORT` | Database port; Compose overrides this to `5432` |
-| `GEMINI_API_KEY` | Gemini API credential |
-| `GEMINI_MODEL` | Optional model name; defaults to `gemini-2.5-flash` |
-| `GMAIL_CLIENT_ID` | OAuth client ID from Google Cloud |
-| `GMAIL_CLIENT_SECRET` | OAuth client secret from Google Cloud |
-| `GMAIL_REDIRECT_URI` | OAuth callback URL (see below) |
-| `GMAIL_ENCRYPTION_KEY` | Fernet key used to encrypt saved Gmail credentials |
+```bash
+cp .env.example .env
+```
 
-Generate a Fernet key using the installed project dependencies:
+### Core settings
+
+```env
+DB_NAME=ai_hr_management
+DB_USER=postgres
+DB_PASSWORD=postgres
+DB_HOST=localhost
+DB_PORT=5432
+
+SECRET_KEY=replace-with-a-long-random-secret
+DEBUG=True
+```
+
+### AI processing
+
+```env
+ANTHROPIC_API_KEY=your-anthropic-api-key
+ANTHROPIC_MODEL=claude-haiku-5-5
+```
+
+### Gmail OAuth
+
+```env
+GMAIL_CLIENT_ID=your-gmail-client-id
+GMAIL_CLIENT_SECRET=your-gmail-client-secret
+GMAIL_REDIRECT_URI=http://localhost:8000/api/integrations/gmail/callback/
+GMAIL_ENCRYPTION_KEY=generate-a-stable-fernet-key
+```
+
+Generate the Gmail encryption key once and keep it stable:
 
 ```bash
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-Keep the encryption key stable and backed up securely. If it is lost, the
-stored Gmail OAuth credentials cannot be decrypted.
+### Microsoft Outlook OAuth
 
-### Google OAuth setup
+Outlook integration remains optional until Microsoft credentials are configured.
 
-1. Enable the Gmail API in the Google Cloud project.
-2. Configure the OAuth consent screen and add the intended HR users as testers
-   if the app remains in testing mode.
-3. Create/download a Google OAuth **Web application** client.
-4. Add this exact authorized redirect URI to that client:
+```env
+MICROSOFT_CLIENT_ID=your-microsoft-client-id
+MICROSOFT_CLIENT_SECRET=your-microsoft-client-secret
+MICROSOFT_TENANT_ID=common
+MICROSOFT_REDIRECT_URI=http://localhost:8000/api/integrations/outlook/callback/
+FRONTEND_DASHBOARD_URL=http://localhost:5173/app/dashboard
+```
 
-   ```text
-   http://localhost:8000/api/integrations/gmail/callback/
-   ```
+The Microsoft app should be registered with Microsoft identity platform redirect URI matching `MICROSOFT_REDIRECT_URI`. Required delegated permissions are:
 
-5. Set the client ID, client secret, redirect URI, and Fernet key in `.env`.
-   The configured Gmail scope is read-only.
-6. Recreate containers after changing `.env` so the services load updated
-   environment values:
+- `Mail.Read`
+- `User.Read`
+- `offline_access`
 
-   ```bash
-   docker compose up -d --force-recreate web celery celery-beat
-   ```
+---
 
-Keep OAuth credentials private; never paste them into source code, issues, or
-logs.
+## Run with Docker
 
-## Run locally with Docker Compose
-
-From the project root:
+Start the database, Redis, backend, Celery worker, and Celery Beat:
 
 ```bash
 docker compose up --build -d
-docker compose ps
 ```
 
-The web container applies committed Django migrations on startup. Create an
-initial administrator/HR account when needed:
+Run database migrations explicitly if needed:
+
+```bash
+docker compose exec web python manage.py migrate
+```
+
+Create an administrator account:
 
 ```bash
 docker compose exec web python manage.py createsuperuser
 ```
 
-Useful operational commands:
+Backend services:
+
+- API: `http://localhost:8000`
+- Django admin: `http://localhost:8000/admin`
+- API root: `http://localhost:8000/api/`
+
+Start the frontend:
 
 ```bash
-docker compose logs -f web
-docker compose logs -f celery
-docker compose logs -f celery-beat
-docker compose exec web python manage.py check
-docker compose exec web python manage.py test
+cd frontend
+npm install
+npm run dev
 ```
 
-The leave management module includes focused workflow and API tests. The
-remaining applications have limited test coverage; production deployment
-should be preceded by broader testing.
+Frontend URL:
 
-The API is available at `http://localhost:8000/`. Django admin is at
-`http://localhost:8000/admin/`.
+- `http://localhost:5173`
 
-## Authentication and API overview
+---
 
-Most account, employee, recruitment, Gmail integration, and leave endpoints
-require JWT authentication. Obtain a token with the user's email and password:
+## Run locally without Docker
 
-```http
-POST /api/accounts/token/
-Content-Type: application/json
-
-{"email": "hr@example.com", "password": "your-password"}
-```
-
-Send the returned access token as `Authorization: Bearer <access-token>`.
-Protected management endpoints require the authenticated user's role to be
-`HR_MANAGER`.
-
-### Hypermedia and errors
-
-Successful API resources include an `_links` object. Each link has an `href`,
-an HTTP `method`, and a representation `type`; links describe available
-actions and related resources. Unpaginated collection responses use
-`{"items": [...], "_links": {...}}`. Paginated responses keep `results` and
-include collection and page-navigation links. Clients should follow these
-links for actions and related resources.
-
-API errors use RFC 9457 Problem Details with the `application/problem+json`
-media type. Validation errors include an `errors` array with a message and a
-JSON Pointer into the submitted request, such as `#/start_date`. The HTTP
-status and body `status` member match. See
-[RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html).
-
-| Endpoint | Purpose |
-| --- | --- |
-| `POST /api/accounts/token/` | Obtain JWT access and refresh tokens |
-| `GET /api/` | Discover the API entry point and available resource collections |
-| `POST /api/accounts/token/refresh/` | Refresh an access token |
-| `GET/PATCH /api/accounts/me/` | Read/update the current user |
-| `/api/accounts/users/` | HR user management |
-| `/api/employees/` | Employee listing/creation and detail/status routes |
-| `/api/recruitment/positions/` | Job positions |
-| `/api/recruitment/candidates/` | Candidates and candidate notes |
-| `/api/recruitment/candidates/{id}/notes/{id}/` | Read a candidate note |
-| `/api/recruitment/applications/` | Applications and application status |
-| `POST /api/recruitment/applications/` | Create an application with a candidate and optional open position |
-| `POST /api/recruitment/applications/{id}/position/` | Assign, change, or clear an application position |
-| `GET /api/recruitment/emails/` | Recruitment email inbox |
-| `GET /api/integrations/gmail/connect/` | Generate a Google authorization URL |
-| `GET /api/integrations/gmail/callback/` | Google OAuth callback; signed state expires after 10 minutes |
-| `GET /api/integrations/gmail/status/` | Gmail connection status |
-| `POST /api/integrations/gmail/sync/` | Queue an immediate Gmail synchronization |
-| `POST /api/integrations/gmail/disconnect/` | Remove the saved Gmail connection; imported HR records are retained |
-| `POST /api/recruitment/emails/{id}/process/` | Retry processing an email that is pending, failed, or needs review |
-| `POST /api/recruitment/emails/{id}/review/` | Manually create an application, leave request, or offboarding process from a failed or review-needed email, or dismiss it |
-| `/api/leave/types/` | List active leave types; HR can create and edit types |
-| `/api/leave/requests/` | List visible requests or submit a personal request |
-| `/api/leave/requests/{id}/` | Read a request visible to the authenticated user |
-| `POST /api/leave/requests/{id}/approve/` | HR or the employee's direct manager approves a pending request |
-| `POST /api/leave/requests/{id}/reject/` | HR or the employee's direct manager rejects a pending request |
-| `POST /api/leave/requests/{id}/cancel/` | Employee cancels own pending request; HR cancels approved request |
-| `GET /api/leave/requests/{id}/approvals/` | Chronological decision and cancellation history |
-| `/api/leave/approvals/` | List visible leave approval events |
-| `/api/leave/balances/` | Read visible balances; HR can create/update allocations |
-| `/api/offboarding/processes/` | List/create HR offboarding processes and their generated checklist |
-| `/api/offboarding/processes/{id}/complete/` | Complete after all tasks are done and mark employee inactive |
-| `/api/offboarding/tasks/{id}/complete/` | Complete an offboarding checklist task |
-
-Leave list endpoints use page-number pagination (`page_size` defaults to 20,
-maximum 100). Request filters include `status`, `leave_type`, `employee`,
-`start_date`, `end_date`, and `year`. Employee and manager results remain
-scoped to the current employee and their direct reports regardless of filters.
-
-## Leave management
-
-The leave module is served under `/api/leave/` and uses the existing
-`Employee` and `User` records. Employees can only create requests for
-themselves; HR on-behalf submission is not included. New requests are always
-`PENDING`, including leave types with `requires_approval=false`; approvals are
-never automated. The leave type flag is retained as configuration metadata.
-
-Leave days are calculated inclusively using Monday through Friday. Requests
-starting before the current local date, ending before they start, or containing
-no weekdays are rejected. Public holidays and part-day schedules are not
-implemented. Requests spanning calendar years require a separately allocated
-balance for each year they consume.
-
-For balance-deducting leave types, HR must allocate a balance before a request
-can be submitted. Pending requests do not reserve days; the balance is checked
-again at approval. Approval deducts used days transactionally, rejection
-doesn't deduct, and HR cancellation of an approved request restores the days
-in the same transaction. The allocation cannot be lowered below the number of
-days already used. Leave types that do not deduct from a balance skip these
-checks.
-
-### Submit a leave request
-
-```http
-POST /api/leave/requests/
-Authorization: Bearer <access-token>
-Content-Type: application/json
-
-{
-  "leave_type": "4e8245a5-06c1-43b4-9ed8-35ae1f21753c",
-  "start_date": "2027-01-11",
-  "end_date": "2027-01-15",
-  "reason": "Personal leave"
-}
-```
-
-The backend derives the employee from the authenticated account and calculates
-`total_days`; `employee`, `status`, `total_days`, `reviewed_by`, and
-`reviewed_at` are server-controlled. A successful response is `201 Created`
-with a representation similar to:
-
-```json
-{
-  "id": "6f55d0e7-5e4d-40c1-8c11-b389a6fd8886",
-  "employee_id": 42,
-  "employee_name": "Alex Employee",
-  "leave_type": "4e8245a5-06c1-43b4-9ed8-35ae1f21753c",
-  "leave_type_name": "Annual Leave",
-  "start_date": "2027-01-11",
-  "end_date": "2027-01-15",
-  "total_days": 5,
-  "reason": "Personal leave",
-  "status": "PENDING",
-  "reviewed_at": null,
-  "reviewed_by": null
-}
-```
-
-### Review a request
-
-Managers may review requests only for their direct reports. HR managers may
-review any employee's request, but no user can approve their own request.
-Send an optional comment:
-
-```http
-POST /api/leave/requests/<request-id>/approve/
-Authorization: Bearer <access-token>
-Content-Type: application/json
-
-{"comments": "Approved"}
-```
-
-Rejection uses the corresponding `/reject/` route. Each successful review
-creates an immutable `LeaveApproval` record. HR cancellation of an approved
-request uses `/cancel/`; cancellation is also written to the approval history,
-and repeated cancellation cannot restore the balance a second time.
-The action response is the updated leave-request representation with the new
-status and reviewer fields populated.
-
-### Configure leave types and allocations
-
-HR managers create a leave type with `POST /api/leave/types/`, for example:
-
-```json
-{
-  "name": "Annual Leave",
-  "description": "Paid annual leave",
-  "is_paid": true,
-  "requires_approval": true,
-  "deducts_from_balance": true,
-  "is_active": true
-}
-```
-
-HR allocates days through `POST /api/leave/balances/` with `employee_id`,
-`leave_type_id`, `year`, and `allocated_days`. `PATCH /api/leave/balances/<balance-id>/`
-changes only `allocated_days`. Employees see
-their own balances; managers see their own and direct-report balances; HR sees
-all balances. The API returns `available_days = allocated_days - used_days`.
-
-Apply migrations when developing locally:
+Create and activate a virtual environment:
 
 ```bash
-docker compose exec web python manage.py makemigrations leave_management
-docker compose exec web python manage.py migrate
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-### Connecting Gmail
+Apply migrations and start Django:
 
-1. Authenticate as an HR manager.
-2. Call `GET /api/integrations/gmail/connect/` with the JWT. The response
-   contains an `authorization_url`.
-3. Open that URL in a browser and approve Gmail read-only access.
-4. Google returns to the configured callback. A successful response confirms
-   the connected mailbox.
-5. Check `GET /api/integrations/gmail/status/`, then either wait for the next
-   scheduled poll or call `POST /api/integrations/gmail/sync/`.
+```bash
+python manage.py migrate
+python manage.py runserver
+```
 
-The callback does not use a JWT from Google's redirect. It verifies the
-time-limited signed OAuth state and confirms the initiating HR manager still
-exists and is active.
+Start Celery from another terminal:
 
-## HR email processing
+```bash
+celery -A config worker -l info
+```
 
-1. The synchronization task reads messages from the Gmail inbox and skips
-   message IDs already saved in the database.
-2. It stores the email in `RecruitmentEmail`, downloads supported attachments,
-   and queues `process_recruitment_email`.
-3. The worker extracts text from PDF, DOCX, and TXT files, then sends the email,
-   extracted text, open positions, and active leave types to Gemini.
-4. Recruitment messages can create a candidate and a `NEW` application only
-   when the candidate email and an open position validate. AI does not move the
-   application to a hiring decision status.
-5. Leave requests are linked to an employee only when the message sender
-   matches an employee email. The resulting request stays `PENDING`.
-6. Resignation messages create an offboarding process with a checklist. The
-   employee remains active until HR completes every task and completes the
-   process.
-7. Low-confidence, incomplete, unmatched, or invalid messages are marked
-   `NEEDS_REVIEW`. The email API response includes `workflow_type` and
-   `workflow_record_id` when a workflow record was created.
+Start Celery Beat from another terminal:
 
-HR can manually resolve `NEEDS_REVIEW` and `FAILED` emails from the frontend
-inbox by creating the appropriate application, leave request, or offboarding
-process, or by marking the message as reviewed without a workflow. Applications
-may remain unassigned and can be attached to an open position later.
+```bash
+celery -A config beat -l info
+```
 
-AI output is informational. It may create a candidate and an application with
-status `NEW`, or create a pending leave request or an offboarding checklist.
-It cannot approve leave, complete offboarding, shortlist, reject, or hire. HR
-staff remain responsible for decisions.
+Start the frontend from another terminal:
 
-Current importer limits: only `.pdf`, `.docx`, and `.txt` attachments are saved,
-with a 10 MiB per-file size limit. Other extensions and larger files are
-skipped. PDF text extraction does not perform OCR, so scanned/image-only CVs
-may produce no text. Synchronization scans inbox pages and is intended for a
-small development mailbox, not an unrestricted high-volume production inbox.
+```bash
+cd frontend
+npm install
+npm run dev
+```
 
-## Data and security notes
+PostgreSQL and Redis must be running and configured through `.env`.
 
-- Gmail OAuth credentials are encrypted before being stored in
-  `GmailConnection`; the encryption key is held in `.env`.
-- Recruitment emails, extracted CV text, candidate details, and attachment
-  files contain sensitive personal data. Local development uses Django's
-  `MEDIA_ROOT` and the project bind mount; production should use private,
-  access-controlled file storage, retention policies, and appropriate backups.
-- Do not expose Redis or PostgreSQL ports publicly in production.
-- The Compose configuration uses Django's development server, development
-  defaults, and containers running with default users. It requires production
-  hardening before deployment: production WSGI/ASGI serving, secure settings,
-  managed secrets, restricted networking, non-root containers, logging and
-  monitoring, and attachment validation/scanning.
-- Gmail OAuth is configured for one stored connection. Multi-mailbox/account
-  management, Gmail push notifications, OCR, task monitoring endpoints, and a
-  connected frontend are not implemented.
+---
 
-## Persistence
+## Mail and manual intake
 
-PostgreSQL data is stored in the named `postgres_data` volume. Use
-`docker compose down` to stop services without removing database data. Avoid
-`docker compose down -v` unless you intend to delete the database volume.
+Open **Uploads** in the HR navigation.
+
+### Gmail
+
+1. Configure Gmail OAuth credentials.
+2. Connect the Gmail account.
+3. Synchronize the mailbox. The first sync imports Inbox messages from the last 30 days; later syncs look for newer messages, with a one-day overlap to avoid missing messages around the sync boundary.
+4. Open or retry messages in the inbox.
+
+Archived messages and Inbox messages older than the initial 30-day window are not imported.
+
+### Outlook
+
+1. Register an Azure or Microsoft 365 app.
+2. Configure Microsoft OAuth environment values.
+3. Connect Outlook from Uploads.
+4. Synchronize the mailbox. The first sync imports Inbox messages from the last 30 days; later syncs look for newer messages, with a one-day overlap to avoid missing messages around the sync boundary.
+
+Archived messages and Inbox messages older than the initial 30-day window are not imported. Outlook remains disabled until Microsoft credentials are configured.
+
+### Manual intake
+
+HR can submit:
+
+- Pasted text
+- PDF files
+- DOCX files
+- TXT files
+
+Manual and provider imports enter the same AI extraction and inbox workflow.
+
+---
+
+## Tests
+
+Run Django tests:
+
+```bash
+python manage.py test
+```
+
+Run a focused module:
+
+```bash
+python manage.py test leave_management.tests
+python manage.py test recruitment.tests
+python manage.py test ai_processing.tests
+python manage.py test offboarding.tests
+python manage.py test employees.tests
+```
+
+Build the frontend:
+
+```bash
+cd frontend
+npm run build
+```
+
+---
+
+## Data safety and deletion
+
+The system uses reversible archive behavior for inbox messages before permanent deletion.
+
+- Gmail and Outlook source messages are not deleted from the provider by inbox archive.
+- Permanent inbox deletion requires the record to be archived.
+- Permanently deleted provider imports are recorded by external message ID to prevent re-import.
+- Hired applications cannot be deleted because employee records remain linked.
+- Candidates linked to hired applications cannot be deleted.
+- Candidates with only non-hired applications can be deleted; linked non-hired applications are removed.
+- Active employees require status or offboarding workflow handling before deletion.
+- Leave requests with review history cannot be deleted.
+- HR can archive finalized leave requests; archived requests remain available to HR and are hidden from normal lists without changing balances or approval history.
+- Pending leave requests stay in the review queue and cannot be archived.
+- Positions with applications cannot be deleted.
+- Leave types with requests or balances cannot be deleted.
+- In-progress offboarding processes cannot be deleted.
+
+---
+
+## Live updates
+
+The frontend connects to:
+
+```text
+ws://localhost:8000/ws/hr/
+```
+
+It automatically invalidates React Query data after relevant Django model changes.
+
+The sidebar displays connection or reconnection status.

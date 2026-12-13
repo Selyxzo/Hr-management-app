@@ -133,6 +133,14 @@ class Application(models.Model):
         related_name="applications"
     )
 
+    hired_employee = models.OneToOneField(
+        "employees.Employee",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="hired_application",
+    )
+
     status = models.CharField(
         max_length=20,
         choices=Status.choices,
@@ -192,6 +200,15 @@ class RecruitmentEmail(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
+    source_provider = models.CharField(
+        max_length=30,
+        default="GMAIL",
+    )
+    source_reference = models.CharField(
+        max_length=255,
+        blank=True,
+    )
+
     gmail_message_id = models.CharField(max_length=255, unique=True)
     gmail_thread_id = models.CharField(max_length=255, db_index=True)
 
@@ -236,6 +253,7 @@ class RecruitmentEmail(models.Model):
     )
 
     ai_summary = models.TextField(blank=True)
+    ai_review_note = models.TextField(blank=True)
     ai_confidence = models.FloatField(
         null=True,
         blank=True,
@@ -246,6 +264,15 @@ class RecruitmentEmail(models.Model):
     workflow_record_id = models.CharField(max_length=64, blank=True)
 
     raw_metadata = models.JSONField(default=dict, blank=True)
+    is_archived = models.BooleanField(default=False, db_index=True)
+    archived_at = models.DateTimeField(null=True, blank=True)
+    archived_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="archived_recruitment_emails",
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -258,6 +285,25 @@ class RecruitmentEmail(models.Model):
 
     def __str__(self):
         return self.subject or self.gmail_message_id
+
+
+class DeletedGmailMessage(models.Model):
+    gmail_message_id = models.CharField(max_length=255, unique=True)
+    deleted_at = models.DateTimeField(auto_now_add=True)
+    deleted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="deleted_gmail_messages",
+    )
+
+    class Meta:
+        ordering = ["-deleted_at"]
+        indexes = [models.Index(fields=["gmail_message_id"])]
+
+    def __str__(self):
+        return self.gmail_message_id
 
 
 class EmailAttachment(models.Model):

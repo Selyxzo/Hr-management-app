@@ -1,7 +1,9 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Prefetch, Q
 from django.http import Http404
 from rest_framework import serializers, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -14,6 +16,24 @@ from offboarding.services import OffboardingService
 
 
 service = OffboardingService()
+
+
+def process_queryset():
+    return OffboardingProcess.objects.select_related(
+        "employee",
+        "created_by",
+    ).prefetch_related(
+        Prefetch(
+            "tasks",
+            queryset=OffboardingTask.objects.select_related("process"),
+        )
+    )
+
+
+class OffboardingPagination(PageNumberPagination):
+    page_size = 12
+    page_size_query_param = "page_size"
+    max_page_size = 100
 
 
 class TaskReadSerializer(HypermediaModelSerializer):
@@ -43,6 +63,29 @@ class ProcessCreateSerializer(StrictSerializer):
     reason = serializers.CharField(required=False, allow_blank=True)
 
 
+class ProcessUpdateSerializer(StrictSerializer):
+    notification_date = serializers.DateField(required=False)
+    last_working_day = serializers.DateField(required=False)
+    reason = serializers.CharField(required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError("Provide at least one field to update.")
+        notification_date = attrs.get(
+            "notification_date",
+            self.instance.notification_date,
+        )
+        last_working_day = attrs.get(
+            "last_working_day",
+            self.instance.last_working_day,
+        )
+        if notification_date > last_working_day:
+            raise serializers.ValidationError({
+                "last_working_day": "Last working day cannot be before the notice date."
+            })
+        return attrs
+
+
 class HRAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -54,13 +97,25 @@ class HRAPIView(APIView):
 
 class OffboardingListCreateView(HRAPIView):
     def get(self, request):
-        processes = OffboardingProcess.objects.select_related("employee", "created_by").prefetch_related("tasks")
+        processes = process_queryset()
         status_value = request.query_params.get("status")
         if status_value:
             if status_value not in OffboardingProcess.Status.values:
                 raise ValidationError({"status": "Invalid offboarding status."})
             processes = processes.filter(status=status_value)
-        return Response(ProcessReadSerializer(processes, many=True, context={"request": request}).data)
+        search = request.query_params.get("search")
+        if search:
+            processes = processes.filter(
+                Q(employee__first_name__icontains=search)
+                | Q(employee__last_name__icontains=search)
+                | Q(employee__email__icontains=search)
+                | Q(reason__icontains=search)
+            )
+        paginator = OffboardingPagination()
+        page = paginator.paginate_queryset(processes, request, view=self)
+        return paginator.get_paginated_response(
+            ProcessReadSerializer(page, many=True, context={"request": request}).data
+        )
 
     def post(self, request):
         serializer = ProcessCreateSerializer(data=request.data)
@@ -75,12 +130,36 @@ class OffboardingListCreateView(HRAPIView):
 class OffboardingDetailView(HRAPIView):
     def get_process(self, process_id):
         try:
-            return OffboardingProcess.objects.select_related("employee", "created_by").prefetch_related("tasks").get(pk=process_id)
+            return process_queryset().get(pk=process_id)
         except OffboardingProcess.DoesNotExist:
             raise Http404
 
     def get(self, request, process_id):
         return Response(ProcessReadSerializer(self.get_process(process_id), context={"request": request}).data)
+
+    def patch(self, request, process_id):
+        process = self.get_process(process_id)
+        serializer = ProcessUpdateSerializer(
+            process,
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        try:
+            process = service.update_process(process_id, serializer.validated_data)
+        except DjangoValidationError as exc:
+            raise ValidationError(getattr(exc, "message_dict", exc.messages))
+        process = self.get_process(process_id)
+        return Response(ProcessReadSerializer(process, context={"request": request}).data)
+
+    def delete(self, request, process_id):
+        process = self.get_process(process_id)
+        if process.status == OffboardingProcess.Status.IN_PROGRESS:
+            raise ValidationError({
+                "process": "Cancel an in-progress offboarding process before deleting it."
+            })
+        process.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 
@@ -117,14 +196,19 @@ class OffboardingActionView(HRAPIView):
             raise Http404
         except DjangoValidationError as exc:
             raise ValidationError(getattr(exc, "message_dict", exc.messages))
-        process = OffboardingProcess.objects.select_related("employee", "created_by").prefetch_related("tasks").get(pk=process.pk)
+        process = process_queryset().get(pk=process.pk)
         return Response(ProcessReadSerializer(process, context={"request": request}).data)
 
 
 class OffboardingTaskActionView(HRAPIView):
+    action = "complete"
+
     def post(self, request, task_id):
         try:
-            task = service.complete_task(task_id, request.user)
+            if self.action == "reopen":
+                task = service.reopen_task(task_id)
+            else:
+                task = service.complete_task(task_id, request.user)
         except OffboardingTask.DoesNotExist:
             raise Http404
         except DjangoValidationError as exc:

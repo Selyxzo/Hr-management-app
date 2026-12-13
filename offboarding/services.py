@@ -46,6 +46,42 @@ class OffboardingService:
         return process
 
     @transaction.atomic
+    def update_process(self, process_id, data):
+        process = OffboardingProcess.objects.select_for_update().get(pk=process_id)
+        if process.status != OffboardingProcess.Status.IN_PROGRESS:
+            raise ValidationError("Only in-progress offboarding can be edited.")
+        if process.tasks.filter(status=OffboardingTask.Status.COMPLETED).exists():
+            raise ValidationError(
+                "Offboarding details cannot be edited after a checklist task is completed."
+            )
+
+        notification_date = data.get(
+            "notification_date",
+            process.notification_date,
+        )
+        last_working_day = data.get(
+            "last_working_day",
+            process.last_working_day,
+        )
+        if notification_date > last_working_day:
+            raise ValidationError({
+                "last_working_day": "Last working day cannot be before the notice date."
+            })
+        process.notification_date = notification_date
+        process.last_working_day = last_working_day
+        if "reason" in data:
+            process.reason = data["reason"]
+        process.save(
+            update_fields=[
+                "notification_date",
+                "last_working_day",
+                "reason",
+                "updated_at",
+            ]
+        )
+        return process
+
+    @transaction.atomic
     def complete_task(self, task_id, actor):
         task = OffboardingTask.objects.select_for_update().select_related("process").get(pk=task_id)
         if task.process.status != OffboardingProcess.Status.IN_PROGRESS:
@@ -55,6 +91,19 @@ class OffboardingService:
         task.status = OffboardingTask.Status.COMPLETED
         task.completed_by = actor
         task.completed_at = timezone.now()
+        task.save(update_fields=["status", "completed_by", "completed_at"])
+        return task
+
+    @transaction.atomic
+    def reopen_task(self, task_id):
+        task = OffboardingTask.objects.select_for_update().select_related("process").get(pk=task_id)
+        if task.process.status != OffboardingProcess.Status.IN_PROGRESS:
+            raise ValidationError("Tasks can only be changed while offboarding is in progress.")
+        if task.status == OffboardingTask.Status.PENDING:
+            return task
+        task.status = OffboardingTask.Status.PENDING
+        task.completed_by = None
+        task.completed_at = None
         task.save(update_fields=["status", "completed_by", "completed_at"])
         return task
 
